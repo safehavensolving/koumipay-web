@@ -11,6 +11,9 @@ import { RecentExpensesList } from '../components/seller/dashboard/RecentExpense
 import { NotificationBell } from '../components/seller/dashboard/NotificationBell';
 import { useSellerDashboardData } from '../hooks/useSellerDashboardData';
 import { useAuth } from '../contexts/AuthContext';
+import { useShop } from '../contexts/ShopContext';
+import { normalizeSector } from '../utils/sector';
+import { AppModal } from '../components/ui';
 import { formatGnf } from '../utils/money';
 import { PinModal } from '../components/security/PinModal';
 import { hasSecurityPin } from '../utils/securityPin';
@@ -18,8 +21,11 @@ import { hasSecurityPin } from '../utils/securityPin';
 export function HomePage() {
   const { user } = useAuth();
   const navigate = useNavigate();
+  const { activeShopId, activeShop } = useShop();
+  // Même tableau de bord que le mobile : celui de l'entreprise active.
   const { loading, error, kpis, analytics, recentSales, recentExpenses, stockAlerts, notifications } =
-    useSellerDashboardData();
+    useSellerDashboardData(activeShopId);
+  const [scanChoice, setScanChoice] = useState(false);
   const [amountsVisible, setAmountsVisible] = useState(false);
   const [pinModalVisible, setPinModalVisible] = useState(false);
 
@@ -88,17 +94,58 @@ export function HomePage() {
     },
   ];
 
+  // Les 9 actions rapides du mobile (HomeScreen) — identiques pour tous les
+  // secteurs, sauf la tuile de création qui ouvre le formulaire du secteur.
+  const sector = normalizeSector(activeShop?.sector);
+  const catalog =
+    sector === 'restaurant'
+      ? { label: 'Ajouter un plat', to: '/restaurant/plats/nouveau' }
+      : sector === 'immobilier'
+        ? { label: 'Ajouter un bien', to: '/biens/annonces/nouvelle' }
+        : { label: 'Ajouter produit', to: '/boutique/produits/nouveau' };
   const quickActions = [
-    { key: 'sale', label: 'Nouvelle vente', icon: '🧾', highlight: true, onPress: () => navigate('/venterapide') },
-    { key: 'product', label: 'Ajouter produit', icon: '➕', onPress: () => navigate('/boutique') },
-    { key: 'expense', label: 'Ajouter dépense', icon: '💸', onPress: () => navigate('/expenses') },
-    { key: 'stock', label: 'Voir le stock', icon: '📦', onPress: () => navigate('/stock') },
-    { key: 'invoice', label: 'Facturation', icon: '📄', onPress: () => navigate('/facturation') },
+    {
+      key: 'sale',
+      label: sector === 'transport' ? 'Vendre un billet' : 'Nouvelle vente',
+      icon: '🧾',
+      highlight: true,
+      onPress: () => navigate('/venterapide'),
+    },
+    { key: 'product', label: catalog.label, icon: '➕', onPress: () => navigate(catalog.to) },
+    { key: 'expense', label: 'Ajouter dépense', icon: '💸', onPress: () => navigate('/expenses/nouvelle') },
+    { key: 'stock', label: 'Voir stock', icon: '📦', onPress: () => navigate('/stock') },
+    { key: 'invoice', label: 'Facture', icon: '📄', onPress: () => navigate('/facturation') },
+    { key: 'history', label: 'Historique des ventes', icon: '🕘', onPress: () => navigate('/historique') },
     { key: 'customers', label: 'Clients', icon: '👥', onPress: () => navigate('/customers') },
+    { key: 'scan', label: 'Scanner produit', icon: '🔫', onPress: () => setScanChoice(true) },
+    { key: 'delivery', label: 'Livraison', icon: '🛵', onPress: () => navigate('/livraisons') },
   ];
+
 
   return (
     <AppShell>
+      {/* Master 1 §2.1 : le scanner sert à vendre OU à corriger le stock en série. */}
+      <AppModal visible={scanChoice} onClose={() => setScanChoice(false)} title="Scanner un produit">
+        <p className="text-sm text-muted mb-3">Que voulez-vous faire ?</p>
+        <div className="flex flex-col gap-2">
+          <button
+            type="button"
+            onClick={() => navigate('/venterapide?openScanner=1')}
+            className="text-left border border-border rounded-xl px-4 py-3 hover:bg-light-gray cursor-pointer"
+          >
+            <span className="block text-sm font-semibold text-navy">Faire une vente</span>
+            <span className="block text-xs text-muted">Scanner pour vendre rapidement</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => navigate('/stock/inventaire')}
+            className="text-left border border-border rounded-xl px-4 py-3 hover:bg-light-gray cursor-pointer"
+          >
+            <span className="block text-sm font-semibold text-navy">Inventaire</span>
+            <span className="block text-xs text-muted">Scanner pour corriger le stock</span>
+          </button>
+        </div>
+      </AppModal>
       <PinModal
         visible={pinModalVisible}
         title="Afficher les montants"

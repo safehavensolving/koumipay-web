@@ -3,6 +3,7 @@ import { useNavigate } from 'react-router-dom';
 import { AppShell } from '../components/layout/AppShell';
 import { AppButton, AppCard, AppInput } from '../components/ui';
 import { useAuth } from '../contexts/AuthContext';
+import { useShop } from '../contexts/ShopContext';
 import { ApiError, extractPagedResults } from '../api/client';
 import { getSellerProfile, listNotifications, listShops, patchSellerProfile, patchShop } from '../api/partnerDomain';
 import { formatGuineaPhoneInput } from '../utils/phone';
@@ -49,10 +50,14 @@ function profileDisplayName(user, sellerProfile) {
   return fullName || sellerProfile?.business_name || 'Profil vendeur';
 }
 
-function emptyProfileDraft(profile, shopAddress) {
+const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
+
+function emptyProfileDraft(profile, shopAddress, email = '') {
   return {
     business_name: profile?.business_name || '',
     contact_phone: profile?.contact_phone || profile?.phone || '',
+    // Email de contact facultatif (19 sept. 2026), porté par le compte utilisateur.
+    email: email || '',
     activity_sector: profile?.activity_sector || 'boutique',
     activity_city: profile?.activity_city || profile?.city || profile?.business_city || '',
     activity_subsector: profile?.activity_subsector || profile?.subcategory || '',
@@ -103,14 +108,15 @@ export function AccountPage() {
   const { user, logout, refreshProfile, sellerProfile: sessionSellerProfile } = useAuth();
   const [sellerProfile, setSellerProfile] = useState(sessionSellerProfile);
   const [shops, setShops] = useState([]);
-  const [profileDraft, setProfileDraft] = useState(emptyProfileDraft(sessionSellerProfile, ''));
+  const [profileDraft, setProfileDraft] = useState(emptyProfileDraft(sessionSellerProfile, '', user?.email));
   const [editingProfile, setEditingProfile] = useState(false);
   const [savingProfile, setSavingProfile] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
   const [notifications, setNotifications] = useState([]);
 
-  const activeShop = shops[0] || null;
+  // Entreprise active partagée avec tout le site (et non plus la première de la liste).
+  const { activeShop, activeShopId, setActiveShopId, reloadShops } = useShop();
 
   const displayName = useMemo(() => profileDisplayName(user, sellerProfile), [user, sellerProfile]);
   const accountSector = sellerProfile?.activity_sector || user?.activity_sector_label || user?.activity_sector;
@@ -140,7 +146,8 @@ export function AccountPage() {
       setSellerProfile(mergedProfile);
       setShops(shopList);
       if (!editingProfile) {
-        setProfileDraft(emptyProfileDraft(mergedProfile, shopList[0]?.address));
+        const current = shopList.find((shop) => shop.id === activeShopId) || shopList[0];
+        setProfileDraft(emptyProfileDraft(mergedProfile, current?.address, user?.email));
       }
       setNotifications(extractPagedResults(notificationsJson).results);
     } catch (e) {
@@ -166,12 +173,18 @@ export function AccountPage() {
       setError('Le nom du profil vendeur est obligatoire.');
       return;
     }
+    const emailValue = (profileDraft.email || '').trim().toLowerCase();
+    if (emailValue && !EMAIL_RE.test(emailValue)) {
+      setError('Vérifiez l’adresse email saisie.');
+      return;
+    }
     setSavingProfile(true);
     setError(null);
     try {
       await patchSellerProfile({
         business_name: profileDraft.business_name.trim(),
         contact_phone: profileDraft.contact_phone.trim(),
+        email: emailValue,
         activity_sector: profileDraft.activity_sector,
         activity_city: profileDraft.activity_city,
         city: profileDraft.activity_city,
@@ -187,6 +200,9 @@ export function AccountPage() {
         boutiqueSubsection: profileDraft.activity_sector === 'boutique' ? profileDraft.activity_subsector : '',
       });
       await load();
+      // Changer d'activité fait suivre les entreprises : le menu (Boutique,
+      // Restaurant, Biens, Hôtel) doit relire leur secteur.
+      reloadShops();
       setEditingProfile(false);
     } catch (e2) {
       setError(e2 instanceof ApiError ? e2.message : 'Impossible de mettre à jour le profil.');
@@ -197,7 +213,7 @@ export function AccountPage() {
 
   function cancelProfileEdition() {
     setEditingProfile(false);
-    setProfileDraft(emptyProfileDraft(sellerProfile, activeShop?.address));
+    setProfileDraft(emptyProfileDraft(sellerProfile, activeShop?.address, user?.email));
   }
 
   return (
@@ -248,6 +264,13 @@ export function AccountPage() {
               value={profileDraft.contact_phone}
               onChange={(e) => setProfileDraft((prev) => ({ ...prev, contact_phone: formatGuineaPhoneInput(e.target.value) }))}
               placeholder="+224..."
+            />
+            <AppInput
+              label="Email (facultatif)"
+              type="email"
+              value={profileDraft.email}
+              onChange={set('email')}
+              placeholder="vous@exemple.com"
             />
 
             <div>
@@ -329,6 +352,36 @@ export function AccountPage() {
 
         {!editingProfile && error && <p className="text-sm text-danger mt-4">{error}</p>}
       </AppCard>
+
+      {shops.length > 1 ? (
+        <>
+          <SectionHeader
+            title="Entreprise active"
+            subtitle="Les pages Boutique, Stock, Caisse, Facturation… travaillent sur l'entreprise choisie ici."
+          />
+          <AppCard className="p-3">
+            {shops.map((shop) => {
+              const active = shop.id === activeShopId;
+              return (
+                <button
+                  key={shop.id}
+                  type="button"
+                  onClick={() => setActiveShopId(shop.id)}
+                  className={`w-full flex items-center gap-3 rounded-xl px-3 py-2.5 text-left cursor-pointer ${
+                    active ? 'bg-success-bg' : 'hover:bg-light-gray'
+                  }`}
+                >
+                  <span className="flex-1 min-w-0">
+                    <span className="block text-sm font-semibold text-navy truncate">{shop.name}</span>
+                    <span className="block text-xs text-muted">{toTitleCase(shop.sector)}</span>
+                  </span>
+                  {active ? <span className="text-emerald text-sm font-semibold">✓ Active</span> : null}
+                </button>
+              );
+            })}
+          </AppCard>
+        </>
+      ) : null}
 
       <SectionHeader title="Paramètres" subtitle="Préférences d'utilisation de l'espace vendeur dans Koumi Pay." />
       <ActionRow

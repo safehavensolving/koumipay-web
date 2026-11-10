@@ -162,3 +162,57 @@ export function saveShopGeolocation(shopId, geolocation) {
   localStorage.setItem(SELLER_PROFILE_EXTRAS_KEY, JSON.stringify(nextExtras));
   return nextExtras.geolocationByShop[key];
 }
+
+/**
+ * Position et horaires tels que le serveur les attend — copie de
+ * koumi-pay/src/utils/sellerProfileExtras.js (30 sept. 2026). C'est ce que
+ * lit l'application acheteur et ce que vérifie la publication d'un produit.
+ */
+export function toServerShopLocation(geolocation) {
+  const normalized = normalizeShopGeolocation(geolocation);
+  const businessHours = {};
+  SHOP_SCHEDULE_DAYS.forEach((day) => {
+    const slot = normalized.businessHours?.[day] || {};
+    businessHours[day] = {
+      enabled: Boolean(slot.enabled),
+      opening_time: safeString(slot.openingTime),
+      closing_time: safeString(slot.closingTime),
+    };
+  });
+  const openDays = SHOP_SCHEDULE_DAYS.filter((day) => businessHours[day].enabled);
+  const firstOpen = openDays[0];
+  return {
+    address: normalized.address,
+    landmark: normalized.landmark,
+    city: normalized.city,
+    latitude: normalized.latitude,
+    longitude: normalized.longitude,
+    business_hours: businessHours,
+    opening_days: openDays.map((day) => day.toLowerCase()),
+    opening_hours: firstOpen ? businessHours[firstOpen].opening_time : '',
+    closing_hours: firstOpen ? businessHours[firstOpen].closing_time : '',
+  };
+}
+
+/** Réponse du serveur → état de la page Géolocalisation. */
+export function fromServerShopLocation(data = {}) {
+  const source = data?.business_hours && typeof data.business_hours === 'object' ? data.business_hours : {};
+  const byLowerDay = Object.fromEntries(Object.entries(source).map(([day, slot]) => [String(day).toLowerCase(), slot]));
+  const businessHours = {};
+  SHOP_SCHEDULE_DAYS.forEach((day) => {
+    const slot = byLowerDay[day.toLowerCase()] || {};
+    businessHours[day] = {
+      enabled: Boolean(slot.enabled),
+      openingTime: safeString(slot.opening_time || slot.openingTime),
+      closingTime: safeString(slot.closing_time || slot.closingTime),
+    };
+  });
+  return normalizeShopGeolocation({
+    address: data?.address,
+    landmark: data?.landmark,
+    city: data?.city,
+    latitude: data?.latitude == null ? '' : String(data.latitude),
+    longitude: data?.longitude == null ? '' : String(data.longitude),
+    businessHours,
+  });
+}

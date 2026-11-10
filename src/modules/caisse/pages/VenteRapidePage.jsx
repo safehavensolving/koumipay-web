@@ -1,0 +1,956 @@
+/**
+ * « Nouvelle vente » — la caisse (koumi-pay/src/screens/VenteRapideScreen.js).
+ *
+ * Une seule requête : `POST /sales/` avec `payment` et `document` — le serveur
+ * crée vente + paiement + document dans la même transaction. `payment.amount`
+ * est omis pour une vente normale (le serveur solde son propre total) ;
+ * acompte saisi pour une vente à crédit ; rien pour un proforma.
+ *
+ * Web : pas d'impression Bluetooth ni de bon de cuisine automatique. Après la
+ * vente, « Voir / imprimer le reçu » ouvre l'aperçu rendu par le serveur.
+ *
+ * Paramètres d'URL (équivalents des paramètres de navigation mobile) :
+ * `?openScanner=1` ouvre le sélecteur, `?reserveRoom=1` ajoute une chambre
+ * à choisir, `?reserveProductId=<id>` ajoute cette chambre et ouvre le séjour.
+ */
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useNavigate, useSearchParams } from 'react-router-dom';
+import { ApiError, extractPagedResults } from '../../../api/client';
+import { ModulePage, PageHeader } from '../../../components/layout/ModulePage';
+import { AppModal } from '../../../components/ui';
+import { useAuth } from '../../../contexts/AuthContext';
+import { formatGnf } from '../../../utils/money';
+import { createSale, listAllInventoryProducts, listCustomers, openDocumentPreview } from '../api';
+import { loadCatalogCache, saveCatalogCache } from '../catalogCache';
+import {
+  DOC_CHOICES,
+  PAYMENT_METHODS,
+  SALE_TYPES,
+  createBlankLine,
+  isHotelSector,
+  parseAmount,
+  toDecimalString,
+} from '../helpers';
+import { loadInvoiceTemplateFields } from '../invoiceTemplate';
+import { computeSaleTotals } from '../saleTotals';
+import { CustomerCreateModal } from '../components/CustomerCreateModal';
+import { AmountField, FieldLabel, INPUT_CLASS, SectionCard } from '../components/fields';
+import { OffstockLineCard, ServiceLineCard } from '../components/LineCards';
+import { ServicePickerModal } from '../components/ServicePickerModal';
+import { StayPeriodPicker } from '../components/StayPeriodPicker';
+import { StockPickerModal } from '../components/StockPickerModal';
+
+function ChipGroup({ items, value, onChange, size = 'md' }) {
+  return (
+    <div className={`grid gap-2 ${items.length === 3 ? 'grid-cols-3' : 'grid-cols-2'}`}>
+      {items.map((item) => {
+        const active = value === item.value;
+        return (
+          <button
+            key={String(item.value)}
+            type="button"
+            onClick={() => onChange(item.value)}
+            className={`flex flex-col items-center justify-center gap-0.5 rounded-xl border px-2 cursor-pointer ${
+              size === 'sm' ? 'py-2' : 'py-2.5'
+            } ${active ? 'bg-navy border-navy text-white' : 'bg-white border-border text-navy hover:bg-light-gray'}`}
+          >
+            <span className="text-[13px] font-semibold">
+              {item.icon ? `${item.icon} ` : ''}
+              {item.label}
+            </span>
+            {item.hint && size !== 'sm' ? (
+              <span className={`text-[11px] ${active ? 'text-white/70' : 'text-muted'}`}>{item.hint}</span>
+            ) : null}
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
+function PaymentMethodPicker({ value, onChange }) {
+  return (
+    <div className="grid grid-cols-2 gap-2">
+      {PAYMENT_METHODS.map((m) => {
+        const active = value === m.key;
+        return (
+          <button
+            key={m.key}
+            type="button"
+            onClick={() => onChange(m.key)}
+            className="flex items-center gap-2 rounded-xl border px-3 py-2.5 text-[13px] font-medium cursor-pointer text-left"
+            style={
+              active
+                ? { backgroundColor: m.color, borderColor: m.color, color: '#fff' }
+                : { backgroundColor: '#fff', borderColor: '#E2E8F0', color: '#64748B' }
+            }
+          >
+            <span>{m.icon}</span>
+            <span className="truncate">{m.label}</span>
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
+function SummaryRow({ label, value, className = '' }) {
+  return (
+    <div className={`flex items-center justify-between py-1.5 text-sm ${className}`}>
+      <span>{label}</span>
+      <span className="font-semibold">{value}</span>
+    </div>
+  );
+}
+
+function VenteRapide({ shop }) {
+  const navigate = useNavigate();
+  const [searchParams, setSearchParams] = useSearchParams();
+  const { sellerProfile } = useAuth();
+  const activeShopId = shop.id;
+  const hotelMode = isHotelSector(shop?.sector) || isHotelSector(sellerProfile?.activity_sector);
+
+  const [products, setProducts] = useState([]);
+  const [loadingProducts, setLoadingProducts] = useState(true);
+  const [catalogProgress, setCatalogProgress] = useState(null);
+  const [lines, setLines] = useState([]);
+  const [discount, setDiscount] = useState('0');
+  const [vatRate, setVatRate] = useState('0');
+  const [saleType, setSaleType] = useState('normal');
+  const [docKind, setDocKind] = useState('receipt');
+  const [observations, setObservations] = useState('');
+  const [clientName, setClientName] = useState('');
+  const [selectedCustomer, setSelectedCustomer] = useState(null);
+  const [customerMatches, setCustomerMatches] = useState([]);
+  const [paid, setPaid] = useState('');
+  const [paymentMethod, setPaymentMethod] = useState('cash');
+  const [submitting, setSubmitting] = useState(false);
+  const [customerModalVisible, setCustomerModalVisible] = useState(false);
+  const [stockPickerVisible, setStockPickerVisible] = useState(false);
+  const [stockPickerTab, setStockPickerTab] = useState('stock');
+  const [servicePickerLineId, setServicePickerLineId] = useState(null);
+  const [stayPickerLineId, setStayPickerLineId] = useState(null);
+  // { title, message } — équivalent de showAlert
+  const [alert, setAlert] = useState(null);
+  // { sale, doc } — fenêtre « Succès » après la vente
+  const [success, setSuccess] = useState(null);
+  // { message, lineId } — chevauchement de séjour (room_conflict)
+  const [roomConflict, setRoomConflict] = useState(null);
+  const [previewError, setPreviewError] = useState('');
+  const reserveConsumed = useRef(false);
+
+  function openStockPicker(tab = 'stock') {
+    setStockPickerTab(tab);
+    setStockPickerVisible(true);
+  }
+
+  const loadProducts = useCallback(async () => {
+    const cached = loadCatalogCache(activeShopId);
+    const hasCache = Boolean(cached?.length);
+    if (hasCache) {
+      setProducts((prev) => (prev.length ? prev : cached));
+      setLoadingProducts(false);
+    } else {
+      setLoadingProducts(true);
+    }
+    try {
+      const results = await listAllInventoryProducts(activeShopId ? { shop_id: activeShopId } : {}, {
+        onPage: (partial, { loaded, total }) => {
+          if (!hasCache) {
+            setProducts(partial);
+            setLoadingProducts(false);
+          }
+          setCatalogProgress(loaded < total ? { loaded, total } : null);
+        },
+      });
+      setProducts(results);
+      saveCatalogCache(activeShopId, results);
+    } catch {
+      if (!hasCache) setProducts([]);
+    } finally {
+      setCatalogProgress(null);
+      setLoadingProducts(false);
+    }
+  }, [activeShopId]);
+
+  useEffect(() => {
+    loadProducts();
+  }, [loadProducts]);
+
+  const registerScannedProduct = useCallback((product) => {
+    if (!product?.id) return;
+    setProducts((prev) => (prev.some((p) => String(p.id) === String(product.id)) ? prev : [...prev, product]));
+  }, []);
+
+  // Paramètres d'URL : scanner / réservation de chambre (onglet Hôtel).
+  useEffect(() => {
+    if (reserveConsumed.current) return;
+    const openScanner = searchParams.get('openScanner');
+    const reserveRoom = searchParams.get('reserveRoom');
+    const reserveProductId = searchParams.get('reserveProductId');
+    if (!openScanner && !reserveRoom && !reserveProductId) return;
+    if (reserveProductId && loadingProducts) return; // attendre le catalogue
+    reserveConsumed.current = true;
+    if (openScanner) openStockPicker('stock');
+    if (reserveProductId || reserveRoom) {
+      const room = reserveProductId ? products.find((p) => String(p.id) === String(reserveProductId)) : null;
+      const line = createBlankLine('service');
+      if (room) {
+        line.productId = room.id;
+        line.shopId = room.shop_id;
+        line.label = room.name || '';
+        line.unitPrice = String(room.price ?? '0');
+        line.barcode = room.barcode || '';
+      }
+      setLines((prev) => [...prev, line]);
+      if (room) setStayPickerLineId(line.id);
+      else setServicePickerLineId(line.id);
+    }
+    setSearchParams({}, { replace: true });
+  }, [searchParams, loadingProducts, products, setSearchParams]);
+
+  useEffect(() => {
+    let cancelled = false;
+    const query = clientName.trim();
+    if (!query) {
+      setCustomerMatches([]);
+      return () => {
+        cancelled = true;
+      };
+    }
+    const id = setTimeout(async () => {
+      try {
+        const json = await listCustomers({ page_size: 8, search: query });
+        const { results } = extractPagedResults(json);
+        if (!cancelled) setCustomerMatches(results);
+      } catch {
+        if (!cancelled) setCustomerMatches([]);
+      }
+    }, 200);
+    return () => {
+      cancelled = true;
+      clearTimeout(id);
+    };
+  }, [clientName]);
+
+  // Dérivés
+  const stockLines = useMemo(() => lines.filter((l) => l.entryType === 'stock'), [lines]);
+  const otherLines = useMemo(() => lines.filter((l) => l.entryType !== 'stock'), [lines]);
+
+  const stockInitialSelections = useMemo(() => {
+    const sel = {};
+    lines.forEach((l) => {
+      if (l.productId && (l.entryType === 'stock' || (l.entryType === 'service' && l.serviceMode === 'catalog'))) {
+        sel[l.productId] = parseAmount(l.qty) || 1;
+      }
+    });
+    return sel;
+  }, [stockPickerVisible]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const parsedLines = useMemo(
+    () =>
+      lines
+        .map((line) => {
+          const isServiceManual = line.entryType === 'service' && line.serviceMode === 'manual';
+          const isService = line.entryType === 'service';
+          const rawQty = parseAmount(line.qty);
+          const qty = isService ? (rawQty > 0 ? rawQty : 1) : rawQty;
+          const unitPrice = parseAmount(line.unitPrice);
+          const unitCost = line.entryType === 'service' ? null : parseAmount(line.unitCost);
+          const label = String(line.label || '').trim();
+          const hasCatalogProduct = Boolean(line.productId);
+          const isValid =
+            line.entryType === 'offstock'
+              ? label.length > 0 && qty > 0 && unitPrice >= 0
+              : isServiceManual
+                ? label.length > 0 && unitPrice >= 0
+                : hasCatalogProduct && qty > 0 && unitPrice >= 0;
+          return { ...line, label, qty, unitPrice, unitCost, isValid };
+        })
+        .filter((l) => l.isValid),
+    [lines]
+  );
+
+  const stayPickerLine = useMemo(() => lines.find((l) => l.id === stayPickerLineId) || null, [lines, stayPickerLineId]);
+
+  const totals = useMemo(
+    () => computeSaleTotals(parsedLines, parseAmount(discount), parseAmount(vatRate)),
+    [parsedLines, discount, vatRate]
+  );
+
+  const paidNum = parseAmount(paid);
+  const remaining = Math.max(0, totals.totalTtc - paidNum);
+  const trimmedClientName = clientName.trim();
+  const hasExactCustomerMatch = useMemo(
+    () => customerMatches.some((c) => String(c.name || '').trim().toLowerCase() === trimmedClientName.toLowerCase()),
+    [customerMatches, trimmedClientName]
+  );
+
+  // Handlers
+  function handleStockPickerConfirm(result) {
+    setLines((prev) => {
+      const existing = {};
+      prev.forEach((l) => {
+        if (l.productId && (l.entryType === 'stock' || (l.entryType === 'service' && l.serviceMode === 'catalog'))) {
+          existing[String(l.productId)] = l;
+        }
+      });
+      const newStockLines = [];
+      const newServiceLines = [];
+      Object.values(result).forEach(({ qty, product }) => {
+        const kept = existing[String(product.id)];
+        if (kept) {
+          (product.is_stockable ? newStockLines : newServiceLines).push({ ...kept, qty: String(qty) });
+          return;
+        }
+        const finalPrice = String(product.price ?? '0');
+        if (product.is_stockable) {
+          newStockLines.push({
+            ...createBlankLine('stock'),
+            productId: product.id,
+            shopId: product.shop_id,
+            label: product.name,
+            qty: String(qty),
+            unitPrice: finalPrice,
+            unitCost: String(product.cost_price ?? '0'),
+            barcode: product.barcode || '',
+          });
+        } else {
+          newServiceLines.push({
+            ...createBlankLine('service'),
+            serviceMode: 'catalog',
+            productId: product.id,
+            shopId: product.shop_id,
+            label: product.name,
+            qty: String(qty),
+            unitPrice: finalPrice,
+            barcode: product.barcode || '',
+          });
+        }
+      });
+      const others = prev.filter(
+        (l) => l.entryType !== 'stock' && !(l.entryType === 'service' && l.serviceMode === 'catalog')
+      );
+      return [...newStockLines, ...newServiceLines, ...others];
+    });
+    setStockPickerVisible(false);
+  }
+
+  function handleStockPickerAddManualService() {
+    setStockPickerVisible(false);
+    setLines((prev) => [...prev, { ...createBlankLine('service'), serviceMode: 'manual' }]);
+  }
+
+  const updateLine = useCallback((id, field, value) => {
+    setLines((prev) => prev.map((l) => (l.id === id ? { ...l, [field]: value } : l)));
+  }, []);
+
+  const removeLine = useCallback((id) => {
+    setLines((prev) => prev.filter((l) => l.id !== id));
+  }, []);
+
+  function selectServiceProduct(product) {
+    const pickedLineId = servicePickerLineId;
+    setLines((prev) =>
+      prev.map((l) =>
+        l.id === pickedLineId
+          ? {
+              ...l,
+              productId: product.id,
+              shopId: product.shop_id,
+              label: product.name,
+              unitPrice: String(product.price ?? '0'),
+              barcode: product.barcode || '',
+            }
+          : l
+      )
+    );
+    setServicePickerLineId(null);
+    if (hotelMode && pickedLineId) setStayPickerLineId(pickedLineId);
+  }
+
+  function handleCustomerCreated(customer) {
+    setSelectedCustomer(customer);
+    setClientName(customer.name || trimmedClientName);
+    setCustomerMatches([]);
+    setCustomerModalVisible(false);
+  }
+
+  function resetForm() {
+    setLines([]);
+    setClientName('');
+    setSelectedCustomer(null);
+    setPaid('');
+    setPaymentMethod('cash');
+    setDiscount('0');
+    setVatRate('0');
+    setSaleType('normal');
+    setDocKind('receipt');
+    setObservations('');
+  }
+
+  async function onSave() {
+    if (!activeShopId) {
+      setAlert({ title: 'Boutique manquante', message: 'Sélectionnez une boutique active avant de créer une vente.' });
+      return;
+    }
+    if (!parsedLines.length) {
+      setAlert({ title: 'Éléments manquants', message: 'Ajoutez au moins un produit valide.' });
+      return;
+    }
+    if ((saleType === 'proforma' || docKind === 'invoice') && !trimmedClientName) {
+      setAlert({ title: 'Client requis', message: 'Le nom du client est obligatoire pour une facture et un proforma.' });
+      return;
+    }
+    setSubmitting(true);
+    try {
+      const items = parsedLines.map((line) => ({
+        ...(line.productId ? { product_id: line.productId } : {}),
+        quantity: toDecimalString(line.qty),
+        unit_price: toDecimalString(line.unitPrice),
+        ...(line.unitCost != null ? { unit_cost: toDecimalString(line.unitCost) } : {}),
+        designation: line.label,
+        ...(line.productId && line.stayStart && line.stayEnd
+          ? { occupation_start: line.stayStart, occupation_end: line.stayEnd }
+          : {}),
+      }));
+      const effectiveDocKind = saleType === 'proforma' ? 'proforma' : docKind;
+
+      // normale → règlement intégral du total serveur (montant omis) ;
+      // crédit → acompte saisi ; proforma → aucun paiement.
+      let payment = null;
+      if (saleType === 'normal') {
+        payment = { method: paymentMethod || 'cash', reference: '' };
+      } else if (saleType === 'credit' && paidNum > 0) {
+        payment = { amount: toDecimalString(paidNum), method: paymentMethod || 'cash', reference: '' };
+      }
+
+      let templateFields = {};
+      if (effectiveDocKind === 'invoice') {
+        templateFields = await loadInvoiceTemplateFields(activeShopId, observations.trim());
+      }
+      const documentBody = effectiveDocKind
+        ? {
+            document_type: effectiveDocKind,
+            ...(effectiveDocKind === 'invoice' ? { observations: observations.trim(), ...templateFields } : {}),
+            // Reçu : largeur de l'aperçu web (80 mm). Pas d'octets ESC/POS
+            // demandés : le web n'imprime pas en Bluetooth.
+            ...(effectiveDocKind === 'receipt' ? { paper_width: '80' } : {}),
+          }
+        : null;
+
+      const createRes = await createSale({
+        shop_id: activeShopId,
+        customer_name: selectedCustomer?.name || trimmedClientName,
+        sale_type: saleType,
+        discount_amount: toDecimalString(parseAmount(discount)),
+        tax_amount: toDecimalString(totals.vatAmt),
+        items,
+        ...(payment ? { payment } : {}),
+        ...(documentBody ? { document: documentBody } : {}),
+      });
+      const newSale = createRes?.data ?? createRes;
+      setSuccess({ sale: newSale, doc: documentBody ? newSale.document || null : null, docError: newSale.document_error || '' });
+    } catch (e) {
+      if (e instanceof ApiError && e.firstCode === 'room_conflict') {
+        const details = e.errors?.[0]?.details || {};
+        const conflictLine = lines.find((l) => String(l.productId) === String(details.product_id));
+        setRoomConflict({ message: e.message, lineId: conflictLine?.id || null });
+        return;
+      }
+      setAlert({ title: 'Echec', message: e instanceof ApiError ? e.message : 'Erreur réseau. Réessayez.' });
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  async function onPreview(doc) {
+    setPreviewError('');
+    try {
+      await openDocumentPreview(doc);
+    } catch (e) {
+      setPreviewError(e?.message || 'Aperçu indisponible.');
+    }
+  }
+
+  const showPaymentMethod = saleType !== 'proforma' && (saleType !== 'credit' || (paid && paid.trim() !== '' && paid.trim() !== '0'));
+  const missingCost = stockLines.some((l) => parseAmount(l.unitCost) === 0);
+
+  return (
+    <>
+      <PageHeader title="Nouvelle vente" subtitle="Produits stockables, services et hors stock" backTo="/" />
+
+      <div className="lg:grid lg:grid-cols-[minmax(0,1fr)_380px] lg:gap-5 lg:items-start">
+        <div className="min-w-0">
+          {/* ── Produits du stock ── */}
+          <SectionCard title="Produits du stock">
+            {stockLines.length > 0 ? (
+              <div className="divide-y divide-border">
+                <div className="hidden sm:grid grid-cols-[minmax(0,2fr)_110px_120px_120px] gap-2 pb-2 text-[11px] font-semibold uppercase text-muted">
+                  <span>Désignation</span>
+                  <span className="text-center">Qté</span>
+                  <span className="text-right">Prix.U</span>
+                  <span className="text-right">Montant</span>
+                </div>
+                {stockLines.map((line) => {
+                  const qty = parseAmount(line.qty) || 1;
+                  const price = parseAmount(line.unitPrice);
+                  const total = qty * price;
+                  const noCost = parseAmount(line.unitCost) === 0;
+                  return (
+                    <div
+                      key={line.id}
+                      className="grid grid-cols-[minmax(0,1fr)_auto] sm:grid-cols-[minmax(0,2fr)_110px_120px_120px] gap-2 py-2.5 items-center"
+                    >
+                      <div className="min-w-0">
+                        <p className="text-[14px] font-medium text-navy truncate">{line.label || '—'}</p>
+                        {/* Le prix d'achat est confidentiel : seul un coût manquant est signalé. */}
+                        {noCost ? (
+                          <p className="text-[11px] font-medium" style={{ color: '#D97706' }}>
+                            ⚠️ Coût non défini
+                          </p>
+                        ) : line.barcode ? (
+                          <p className="text-[11px] text-muted truncate">{line.barcode}</p>
+                        ) : null}
+                      </div>
+                      <div className="flex items-center justify-center gap-1 sm:order-none order-3">
+                        <button
+                          type="button"
+                          onClick={() => updateLine(line.id, 'qty', String(Math.max(1, qty - 1)))}
+                          className="size-7 rounded-lg bg-light-gray text-navy font-bold cursor-pointer"
+                          aria-label="Moins"
+                        >
+                          −
+                        </button>
+                        <input
+                          className="w-11 text-center rounded-lg border border-border py-1 text-[14px] text-navy outline-none focus:border-emerald"
+                          inputMode="numeric"
+                          value={line.qty}
+                          onChange={(e) => updateLine(line.id, 'qty', e.target.value)}
+                          onFocus={(e) => e.target.select()}
+                        />
+                        <button
+                          type="button"
+                          onClick={() => updateLine(line.id, 'qty', String(qty + 1))}
+                          className="size-7 rounded-lg bg-light-gray text-navy font-bold cursor-pointer"
+                          aria-label="Plus"
+                        >
+                          +
+                        </button>
+                      </div>
+                      <div className="order-4 sm:order-none">
+                        <input
+                          className="w-full text-right rounded-lg border border-border px-2 py-1 text-[14px] text-navy outline-none focus:border-emerald"
+                          inputMode="numeric"
+                          value={line.unitPrice}
+                          onChange={(e) => updateLine(line.id, 'unitPrice', e.target.value)}
+                          onFocus={(e) => e.target.select()}
+                          aria-label="Prix unitaire"
+                        />
+                      </div>
+                      <p className="text-right text-[14px] font-bold text-navy order-2 sm:order-none">
+                        {total > 0 ? formatGnf(total) : '—'}
+                      </p>
+                    </div>
+                  );
+                })}
+              </div>
+            ) : (
+              <div className="py-6 text-center">
+                <p className="text-2xl">📦</p>
+                <p className="font-semibold text-navy text-sm mt-1">Aucun produit sélectionné</p>
+                <p className="text-xs text-muted mt-1">Appuyez sur le bouton ci-dessous pour choisir vos produits</p>
+              </div>
+            )}
+
+            {missingCost ? (
+              <div className="flex gap-2 rounded-xl border p-2.5 mt-2 text-[12px]" style={{ borderColor: '#FDE68A', backgroundColor: '#FFFBEB', color: '#92400E' }}>
+                <span>⚠️</span>
+                <span>
+                  Un ou plusieurs produits n'ont pas de coût d'achat — le bénéfice sera inexact. Renseignez le prix d'achat
+                  dans la fiche produit (Stock → produit → modifier).
+                </span>
+              </div>
+            ) : null}
+
+            <button
+              type="button"
+              onClick={() => openStockPicker('stock')}
+              className="w-full mt-3 py-3 rounded-xl border-2 border-dashed border-emerald text-emerald font-semibold text-sm cursor-pointer hover:bg-success-bg"
+            >
+              {stockLines.length > 0 ? '✏️ Modifier la sélection' : '＋ Choisir des produits du stock'}
+            </button>
+          </SectionCard>
+
+          {/* ── Services et hors stock ── */}
+          {otherLines.length > 0 ? (
+            <SectionCard title={hotelMode ? 'Chambres, services et hors stock' : 'Services et hors stock'}>
+              {otherLines.map((line) =>
+                line.entryType === 'service' ? (
+                  <ServiceLineCard
+                    key={line.id}
+                    line={line}
+                    canRemove
+                    hotelMode={hotelMode}
+                    onUpdate={(field, val) => updateLine(line.id, field, val)}
+                    onRemove={() => removeLine(line.id)}
+                    onPickProduct={() => (hotelMode ? setServicePickerLineId(line.id) : openStockPicker('service'))}
+                    onPickStay={() => setStayPickerLineId(line.id)}
+                  />
+                ) : (
+                  <OffstockLineCard
+                    key={line.id}
+                    line={line}
+                    canRemove
+                    onUpdate={(field, val) => updateLine(line.id, field, val)}
+                    onRemove={() => removeLine(line.id)}
+                  />
+                )
+              )}
+            </SectionCard>
+          ) : null}
+
+          {hotelMode ? (
+            <button
+              type="button"
+              onClick={() => {
+                const line = createBlankLine('service');
+                setLines((prev) => [...prev, line]);
+                setServicePickerLineId(line.id);
+              }}
+              className="w-full mb-3 py-3.5 rounded-xl bg-navy text-white font-semibold cursor-pointer hover:bg-navy/90"
+            >
+              🛏️ Ajouter une chambre (séjour)
+            </button>
+          ) : null}
+          <div className="grid grid-cols-2 gap-2 mb-4">
+            <button
+              type="button"
+              onClick={() => openStockPicker('service')}
+              className="py-2.5 rounded-xl border border-border bg-white text-navy text-[13px] font-medium cursor-pointer hover:bg-light-gray truncate px-2"
+            >
+              💼 Ajouter des services
+            </button>
+            <button
+              type="button"
+              onClick={() => setLines((prev) => [...prev, createBlankLine('offstock')])}
+              className="py-2.5 rounded-xl border border-border bg-white text-navy text-[13px] font-medium cursor-pointer hover:bg-light-gray truncate px-2"
+            >
+              ✏️ Hors stock
+            </button>
+          </div>
+
+          {/* ── Client ── */}
+          <SectionCard title="Client">
+            <input
+              className={INPUT_CLASS}
+              placeholder="Nom du client…"
+              value={clientName}
+              onChange={(e) => {
+                const v = e.target.value;
+                setClientName(v);
+                if (selectedCustomer && v.trim() !== String(selectedCustomer.name || '').trim()) setSelectedCustomer(null);
+              }}
+            />
+            <button
+              type="button"
+              onClick={() => setCustomerModalVisible(true)}
+              className="mt-2 text-sm font-semibold text-emerald cursor-pointer hover:underline"
+            >
+              👤 Créer un client
+            </button>
+            {selectedCustomer ? (
+              <div className="flex items-center gap-3 rounded-xl bg-success-bg border border-emerald p-3 mt-2">
+                <div className="flex-1 min-w-0">
+                  <p className="font-semibold text-navy truncate">{selectedCustomer.name}</p>
+                  <p className="text-xs text-muted truncate">
+                    {selectedCustomer.phone || 'Client de la base'} • Solde {formatGnf(selectedCustomer.balance || 0)}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSelectedCustomer(null);
+                    setClientName('');
+                  }}
+                  className="text-sm font-semibold text-danger cursor-pointer"
+                >
+                  Retirer
+                </button>
+              </div>
+            ) : null}
+            {customerMatches.length > 0 && !selectedCustomer ? (
+              <div className="mt-2 rounded-xl border border-border divide-y divide-border overflow-hidden">
+                {customerMatches.map((c) => (
+                  <button
+                    key={String(c.id)}
+                    type="button"
+                    onClick={() => {
+                      setSelectedCustomer(c);
+                      setClientName(c.name || '');
+                      setCustomerMatches([]);
+                    }}
+                    className="w-full flex items-center justify-between gap-3 px-3 py-2.5 text-left cursor-pointer hover:bg-light-gray"
+                  >
+                    <span className="min-w-0">
+                      <span className="block text-sm font-medium text-navy truncate">{c.name}</span>
+                      {c.phone ? <span className="block text-xs text-muted">{c.phone}</span> : null}
+                    </span>
+                    <span className="text-xs text-muted whitespace-nowrap">{formatGnf(c.balance || 0)}</span>
+                  </button>
+                ))}
+              </div>
+            ) : null}
+            {trimmedClientName && !selectedCustomer && !customerMatches.length ? (
+              <p className="text-xs text-muted mt-2">
+                {hasExactCustomerMatch
+                  ? 'Choisissez un client dans la liste.'
+                  : "Ce client n'existe pas encore. Utilisez « Créer un client » ci-dessus."}
+              </p>
+            ) : null}
+            {!trimmedClientName ? (
+              <p className="text-xs text-muted mt-2">Sélectionnez un client ou laissez vide pour une vente sans client.</p>
+            ) : null}
+          </SectionCard>
+        </div>
+
+        <div className="min-w-0 lg:sticky lg:top-4">
+          {/* ── Calculs financiers ── */}
+          <SectionCard title="Calculs financiers">
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <FieldLabel>Remise (GNF)</FieldLabel>
+                <AmountField value={discount} onChange={setDiscount} placeholder="0" />
+              </div>
+              <div>
+                <FieldLabel>TVA (%)</FieldLabel>
+                <input
+                  className={INPUT_CLASS}
+                  inputMode="decimal"
+                  value={vatRate}
+                  onChange={(e) => setVatRate(e.target.value)}
+                  onFocus={(e) => e.target.select()}
+                  placeholder="0"
+                />
+              </div>
+            </div>
+          </SectionCard>
+
+          {/* ── Type de vente ── */}
+          <SectionCard title="Type de vente">
+            <ChipGroup items={SALE_TYPES} value={saleType} onChange={setSaleType} />
+            {saleType === 'credit' ? (
+              <div className="mt-3">
+                <FieldLabel>Acompte payé maintenant (GNF)</FieldLabel>
+                <AmountField value={paid} onChange={setPaid} placeholder="Laisser vide si aucun acompte" />
+              </div>
+            ) : null}
+            {showPaymentMethod ? (
+              <div className="mt-3">
+                <div className="flex items-center gap-2 mb-1">
+                  <FieldLabel>{saleType === 'credit' ? 'Moyen de paiement prévu' : 'Moyen de paiement'}</FieldLabel>
+                  {docKind === 'invoice' ? (
+                    <span className="rounded-lg px-2 py-0.5 text-[10px] font-semibold mb-1" style={{ backgroundColor: '#EFF6FF', color: '#1D4ED8' }}>
+                      Affiché sur la facture
+                    </span>
+                  ) : null}
+                </div>
+                <PaymentMethodPicker value={paymentMethod} onChange={setPaymentMethod} />
+              </div>
+            ) : null}
+          </SectionCard>
+
+          {saleType !== 'proforma' ? (
+            <SectionCard title="Document à générer">
+              <ChipGroup items={DOC_CHOICES} value={docKind} onChange={setDocKind} size="sm" />
+              <p className="text-xs text-muted mt-2">
+                {docKind === 'receipt' && 'Reçu : format court, imprimable thermique'}
+                {docKind === 'invoice' && 'Facture : format complet, téléchargeable PDF'}
+                {docKind === null && 'Aucun document généré'}
+              </p>
+              {docKind === 'invoice' ? (
+                <div className="mt-3">
+                  <FieldLabel>Observations (affichées sur la facture)</FieldLabel>
+                  <textarea
+                    className={`${INPUT_CLASS} min-h-[70px]`}
+                    value={observations}
+                    onChange={(e) => setObservations(e.target.value)}
+                    placeholder="Ex. Livraison prévue lundi matin, garantie 6 mois…"
+                  />
+                </div>
+              ) : null}
+            </SectionCard>
+          ) : null}
+
+          {/* ── Récapitulatif ── */}
+          <div className="bg-navy text-white rounded-2xl p-4 mb-4">
+            <SummaryRow label="Sous-total HT" value={formatGnf(totals.subtotal)} className="text-white/80" />
+            {parseAmount(discount) > 0 ? (
+              <SummaryRow label="Remise" value={`- ${formatGnf(parseAmount(discount))}`} className="text-red-300" />
+            ) : null}
+            {parseAmount(vatRate) > 0 ? (
+              <SummaryRow label={`TVA (${vatRate}%)`} value={formatGnf(totals.vatAmt)} className="text-white/80" />
+            ) : null}
+            <div className="flex items-center justify-between border-t border-white/15 mt-2 pt-3">
+              <span className="font-bold">TOTAL TTC</span>
+              <span className="text-xl font-bold">{formatGnf(totals.totalTtc)}</span>
+            </div>
+            {saleType === 'credit' ? (
+              <>
+                <SummaryRow label="Acompte" value={formatGnf(paidNum)} className="text-emerald" />
+                <SummaryRow label="Reste à payer" value={formatGnf(remaining)} className="text-amber-300" />
+              </>
+            ) : null}
+          </div>
+
+          <button
+            type="button"
+            onClick={onSave}
+            disabled={submitting || !parsedLines.length}
+            className="w-full py-4 rounded-2xl bg-emerald text-white font-semibold text-base disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer mb-6"
+          >
+            {submitting ? 'Enregistrement…' : '✓ Créer la vente'}
+          </button>
+        </div>
+      </div>
+
+      <CustomerCreateModal
+        visible={customerModalVisible}
+        initialName={trimmedClientName}
+        onClose={() => setCustomerModalVisible(false)}
+        onCreated={handleCustomerCreated}
+      />
+
+      <StockPickerModal
+        visible={stockPickerVisible}
+        initialTab={stockPickerTab}
+        products={products}
+        loadingProducts={loadingProducts}
+        catalogProgress={catalogProgress}
+        initialSelections={stockInitialSelections}
+        shopId={activeShopId}
+        onProductDiscovered={registerScannedProduct}
+        onClose={() => setStockPickerVisible(false)}
+        onConfirm={handleStockPickerConfirm}
+        onAddManualService={handleStockPickerAddManualService}
+      />
+
+      <StayPeriodPicker
+        visible={stayPickerLineId != null}
+        productId={stayPickerLine?.productId || null}
+        productName={stayPickerLine?.label || ''}
+        initialStart={stayPickerLine?.stayStart || null}
+        initialEnd={stayPickerLine?.stayEnd || null}
+        onClose={() => setStayPickerLineId(null)}
+        onConfirm={({ start, end, nights }) => {
+          if (!stayPickerLineId) return;
+          // La quantité devient le nombre de nuits (prix affiché « / nuit »).
+          setLines((prev) =>
+            prev.map((l) => (l.id === stayPickerLineId ? { ...l, stayStart: start, stayEnd: end, qty: String(nights) } : l))
+          );
+        }}
+      />
+
+      <ServicePickerModal
+        visible={servicePickerLineId != null}
+        products={products}
+        loadingProducts={loadingProducts}
+        hotelMode={hotelMode}
+        onClose={() => setServicePickerLineId(null)}
+        onSelect={selectServiceProduct}
+      />
+
+      <AppModal visible={Boolean(alert)} onClose={() => setAlert(null)} title={alert?.title}>
+        <p className="text-sm text-muted whitespace-pre-line">{alert?.message}</p>
+        <button
+          type="button"
+          onClick={() => setAlert(null)}
+          className="w-full mt-5 py-3 rounded-xl bg-emerald text-white font-semibold cursor-pointer"
+        >
+          OK
+        </button>
+      </AppModal>
+
+      <AppModal visible={Boolean(roomConflict)} onClose={() => setRoomConflict(null)} title="Conflit détecté">
+        <p className="text-sm" style={{ color: '#B91C1C' }}>
+          📅 {roomConflict?.message}
+        </p>
+        <div className="flex flex-col gap-2 mt-5">
+          <button
+            type="button"
+            onClick={() => {
+              const id = roomConflict?.lineId;
+              setRoomConflict(null);
+              if (id) setStayPickerLineId(id);
+            }}
+            className="py-3 rounded-xl bg-navy text-white font-semibold cursor-pointer"
+          >
+            Modifier les dates
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              const id = roomConflict?.lineId;
+              setRoomConflict(null);
+              if (id) setServicePickerLineId(id);
+            }}
+            className="py-3 rounded-xl border border-navy text-navy font-semibold cursor-pointer"
+          >
+            Choisir une autre chambre
+          </button>
+          <button type="button" onClick={() => setRoomConflict(null)} className="py-2 text-muted cursor-pointer">
+            Annuler
+          </button>
+        </div>
+      </AppModal>
+
+      <AppModal visible={Boolean(success)} onClose={() => {}} title="Succès">
+        <p className="text-sm text-navy">
+          {success?.doc?.number ? (
+            <>
+              Vente enregistrée !<br />
+              Document : <strong>{success.doc.number}</strong>
+            </>
+          ) : (
+            'Vente enregistrée avec succès.'
+          )}
+        </p>
+        {success?.docError ? <p className="text-xs text-danger mt-2">Document non créé : {success.docError}</p> : null}
+        {previewError ? <p className="text-xs text-danger mt-2">{previewError}</p> : null}
+        <div className="flex flex-col gap-2 mt-5">
+          {success?.doc?.id ? (
+            <button
+              type="button"
+              onClick={() => onPreview(success.doc)}
+              className="py-3 rounded-xl bg-emerald text-white font-semibold cursor-pointer"
+            >
+              {success.doc.document_type === 'receipt' ? '🖨️ Voir / imprimer le reçu' : '📄 Voir / imprimer le document'}
+            </button>
+          ) : null}
+          <button
+            type="button"
+            onClick={() => navigate(`/ventes/${success.sale.id}`, { state: { fromSale: true } })}
+            className="py-3 rounded-xl border border-emerald text-emerald font-semibold cursor-pointer"
+          >
+            Voir le détail
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setSuccess(null);
+              setPreviewError('');
+              resetForm();
+            }}
+            className="py-3 rounded-xl border border-border text-navy font-semibold cursor-pointer hover:bg-light-gray"
+          >
+            Nouvelle vente
+          </button>
+        </div>
+      </AppModal>
+    </>
+  );
+}
+
+export function VenteRapidePage() {
+  return <ModulePage wide>{(shop) => <VenteRapide key={shop.id} shop={shop} />}</ModulePage>;
+}

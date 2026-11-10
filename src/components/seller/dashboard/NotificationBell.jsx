@@ -1,3 +1,4 @@
+import { Link } from 'react-router-dom';
 import { AppCard, AppEmptyState } from '../../ui';
 
 const DOT_CLASSES = {
@@ -17,9 +18,14 @@ export function NotificationBell({ notifications }) {
     <AppCard className="p-4">
       <div className="flex items-center justify-between mb-3">
         <h3 className="text-sm font-semibold text-navy">Notifications</h3>
-        {notifications?.unread_count > 0 && (
-          <span className="text-xs font-semibold text-emerald">{notifications.unread_count} non lues</span>
-        )}
+        <span className="flex items-center gap-3">
+          {notifications?.unread_count > 0 && (
+            <span className="text-xs font-semibold text-emerald">{notifications.unread_count} non lues</span>
+          )}
+          <Link to="/notifications" className="text-xs font-semibold text-navy hover:text-emerald">
+            Tout voir ›
+          </Link>
+        </span>
       </div>
       {results.length === 0 ? (
         <AppEmptyState title="Aucune notification" />

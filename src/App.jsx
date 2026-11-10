@@ -1,5 +1,6 @@
 import { BrowserRouter, Route, Routes } from 'react-router-dom';
 import { AuthProvider } from './contexts/AuthContext';
+import { ShopProvider } from './contexts/ShopContext';
 import { RequireAuth, RequireToken, RedirectIfAuthed } from './routes/RequireAuth';
 import { ScrollToTop } from './routes/ScrollToTop';
 import { LoginPage } from './pages/auth/LoginPage';
@@ -10,33 +11,50 @@ import { ForgotPasswordPage } from './pages/auth/ForgotPasswordPage';
 import { SellerSetupPage } from './pages/auth/SellerSetupPage';
 import { PartnerOnboardingPage } from './pages/auth/PartnerOnboardingPage';
 import { HomePage } from './pages/HomePage';
-import { ComingSoonPage } from './pages/ComingSoonPage';
 import { AccountPage } from './pages/AccountPage';
 import { DeleteAccountPage } from './pages/DeleteAccountPage';
 import { GeolocationPage } from './pages/GeolocationPage';
 import { SecurityPage } from './pages/SecurityPage';
 import { SupportPage } from './pages/SupportPage';
 import { PrivacyPage } from './pages/PrivacyPage';
+import { BoutiquePage } from './pages/boutique/BoutiquePage';
+import { BoutiqueOrdersPage } from './pages/boutique/BoutiqueOrdersPage';
+import { BoutiqueOrderDetailPage } from './pages/boutique/BoutiqueOrderDetailPage';
+import { BoutiqueSalesPage } from './pages/boutique/BoutiqueSalesPage';
+import { BoutiqueSettingsPage } from './pages/boutique/BoutiqueSettingsPage';
+import { BoutiqueStatsPage } from './pages/boutique/BoutiqueStatsPage';
+import { BoutiquePixelPage } from './pages/boutique/BoutiquePixelPage';
+import { BoutiqueProductPage } from './pages/boutique/BoutiqueProductPage';
+import { ProductCreatePage } from './pages/boutique/ProductCreatePage';
+import { ProductEditPage } from './pages/boutique/ProductEditPage';
+import { AddProductToShopPage } from './pages/boutique/AddProductToShopPage';
+// Modules portés depuis KOUMI PAI mobile : chacun déclare ses routes.
+import { routes as caisseRoutes } from './modules/caisse/routes';
+import { routes as stockRoutes } from './modules/stock/routes';
+import { routes as facturationRoutes } from './modules/facturation/routes';
+import { routes as financeRoutes } from './modules/finance/routes';
+import { routes as clientsRoutes } from './modules/clients/routes';
+import { routes as restaurantRoutes } from './modules/restaurant/routes';
+import { routes as biensRoutes } from './modules/biens/routes';
+import { routes as operationsRoutes } from './modules/operations/routes';
 
-const SOON_ROUTES = [
-  { path: '/boutique', title: 'Boutique' },
-  { path: '/wallet', title: 'Portefeuille' },
-  { path: '/finance', title: 'Finance', moduleKey: 'finance' },
-  { path: '/expenses', title: 'Dépenses', moduleKey: 'expenses' },
-  { path: '/stock', title: 'Stock', moduleKey: 'stock' },
-  { path: '/customers', title: 'Clients' },
-  { path: '/beneficiaries', title: 'Bénéficiaires' },
-  { path: '/historique', title: 'Historique des ventes' },
-  { path: '/facturation', title: 'Facturation' },
-  { path: '/planning', title: 'Planning' },
-  { path: '/account/documents', title: 'Personnaliser les documents' },
-  { path: '/venterapide', title: 'Nouvelle vente' },
+const MODULE_ROUTES = [
+  ...caisseRoutes,
+  ...stockRoutes,
+  ...facturationRoutes,
+  ...financeRoutes,
+  ...clientsRoutes,
+  ...restaurantRoutes,
+  ...biensRoutes,
+  ...operationsRoutes,
 ];
+
 
 function App() {
   return (
     <BrowserRouter>
       <AuthProvider>
+        <ShopProvider>
         <ScrollToTop />
         <Routes>
           <Route
@@ -80,15 +98,23 @@ function App() {
             <Route path="/account/delete" element={<DeleteAccountPage />} />
             <Route path="/account/geolocation" element={<GeolocationPage />} />
             <Route path="/account/security" element={<SecurityPage />} />
-            {SOON_ROUTES.map((route) => (
-              <Route
-                key={route.path}
-                path={route.path}
-                element={<ComingSoonPage title={route.title} moduleKey={route.moduleKey} />}
-              />
+            <Route path="/boutique" element={<BoutiquePage />} />
+            <Route path="/boutique/commandes" element={<BoutiqueOrdersPage />} />
+            <Route path="/boutique/commandes/:orderId" element={<BoutiqueOrderDetailPage />} />
+            <Route path="/boutique/ventes" element={<BoutiqueSalesPage />} />
+            <Route path="/boutique/parametres" element={<BoutiqueSettingsPage />} />
+            <Route path="/boutique/statistiques" element={<BoutiqueStatsPage />} />
+            <Route path="/boutique/pixel" element={<BoutiquePixelPage />} />
+            <Route path="/boutique/ajouter" element={<AddProductToShopPage />} />
+            <Route path="/boutique/produits/nouveau" element={<ProductCreatePage />} />
+            <Route path="/boutique/produits/:productId" element={<BoutiqueProductPage />} />
+            <Route path="/boutique/produits/:productId/modifier" element={<ProductEditPage />} />
+            {MODULE_ROUTES.map((route) => (
+              <Route key={route.path} path={route.path} element={route.element} />
             ))}
           </Route>
         </Routes>
+        </ShopProvider>
       </AuthProvider>
     </BrowserRouter>
   );

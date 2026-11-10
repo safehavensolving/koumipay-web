@@ -3,9 +3,9 @@ import { useNavigate } from 'react-router-dom';
 import { AppShell } from '../components/layout/AppShell';
 import { AppButton, AppCard, AppToast, useToast } from '../components/ui';
 import { MapLocationPicker } from '../components/MapLocationPicker';
-import { getSellerProfile } from '../api/partnerDomain';
-import { extractPagedResults } from '../api/client';
-import { listShops } from '../api/partnerDomain';
+import { getSellerProfile, getShopLocation, saveShopLocationToServer } from '../api/partnerDomain';
+import { ApiError } from '../api/client';
+import { useShop } from '../contexts/ShopContext';
 import {
   DEFAULT_SHOP_GEOLOCATION,
   SHOP_SCHEDULE_DAYS,
@@ -13,6 +13,8 @@ import {
   loadShopGeolocation,
   normalizeShopGeolocation,
   saveShopGeolocation,
+  fromServerShopLocation,
+  toServerShopLocation,
 } from '../utils/sellerProfileExtras';
 
 const TIME_OPTIONS = Array.from({ length: 48 }, (_, index) => {
@@ -98,7 +100,9 @@ const inputClass = 'w-full bg-neutral-bg-soft border border-border rounded-2xl p
 export function GeolocationPage() {
   const navigate = useNavigate();
   const { toast, showToast } = useToast();
-  const [activeShop, setActiveShop] = useState(null);
+  // Entreprise active (et non plus la première de la liste), rechargée après
+  // l'enregistrement : la publication d'un produit lit sa position.
+  const { activeShop, shopsLoaded, reloadShops } = useShop();
   const [draft, setDraft] = useState(DEFAULT_SHOP_GEOLOCATION);
   const [savedSnapshot, setSavedSnapshot] = useState(DEFAULT_SHOP_GEOLOCATION);
   const [loading, setLoading] = useState(true);
@@ -118,15 +122,7 @@ export function GeolocationPage() {
       // fallback to empty city
     }
 
-    let shop = null;
-    try {
-      const shopsJson = await listShops();
-      shop = extractPagedResults(shopsJson).results[0] || null;
-    } catch {
-      // ignore
-    }
-    setActiveShop(shop);
-
+    const shop = activeShop;
     if (!shop?.id) {
       setDraft({ ...DEFAULT_SHOP_GEOLOCATION, city: accountCity });
       setSavedSnapshot({ ...DEFAULT_SHOP_GEOLOCATION, city: accountCity });
@@ -134,7 +130,15 @@ export function GeolocationPage() {
       return;
     }
 
-    const saved = loadShopGeolocation(shop.id);
+    // Le serveur fait foi (30 sept. 2026) ; le navigateur n'est qu'un repli hors connexion.
+    let saved = loadShopGeolocation(shop.id);
+    try {
+      const res = await getShopLocation(shop.id);
+      const remote = fromServerShopLocation(res?.data ?? res);
+      if (remote.latitude || remote.address || getEnabledDays(remote.businessHours).length) saved = remote;
+    } catch {
+      // hors connexion : on garde la copie locale
+    }
     const withCity = { ...saved, city: accountCity || saved.city };
     const fallbackCoordinates = resolveCityCoordinates(withCity.city);
     const needsCoordinateFallback =
@@ -145,11 +149,11 @@ export function GeolocationPage() {
     setDraft(nextState);
     setSavedSnapshot(nextState);
     setLoading(false);
-  }, []);
+  }, [activeShop]);
 
   useEffect(() => {
-    hydrate();
-  }, [hydrate]);
+    if (shopsLoaded) hydrate();
+  }, [hydrate, shopsLoaded]);
 
   const coordinatesReady = useMemo(
     () => isValidLatitude(draft.latitude) && isValidLongitude(draft.longitude),
@@ -158,7 +162,7 @@ export function GeolocationPage() {
   const addressReady = Boolean(draft.address.trim() && draft.city.trim());
   const isReady = coordinatesReady && addressReady;
 
-  function saveDraft() {
+  async function saveDraft() {
     if (!activeShop?.id) {
       showToast({ message: "Sélectionnez d'abord une boutique active dans Compte.", type: 'error' });
       return;
@@ -191,7 +195,23 @@ export function GeolocationPage() {
     const payload = normalizeShopGeolocation(draft);
     saveShopGeolocation(activeShop.id, payload);
     setSavedSnapshot(payload);
-    showToast({ message: 'Géolocalisation enregistrée — prête pour les futures livraisons.', type: 'success' });
+    // Sans cet envoi, la position ne quittait jamais le navigateur : KOUMI
+    // acheteur ne la voyait pas et la publication d'un produit restait bloquée.
+    try {
+      await saveShopLocationToServer(activeShop.id, toServerShopLocation(payload));
+    } catch (e) {
+      showToast({
+        message:
+          e instanceof ApiError
+            ? `Enregistrement incomplet : ${e.message}`
+            : 'Position gardée dans ce navigateur, mais pas encore envoyée à KOUMI. Réessayez une fois connecté.',
+        type: 'error',
+        duration: 6000,
+      });
+      return;
+    }
+    reloadShops();
+    showToast({ message: 'Géolocalisation enregistrée : votre position et vos horaires sont visibles dans KOUMI.', type: 'success' });
   }
 
   function resetDraft() {

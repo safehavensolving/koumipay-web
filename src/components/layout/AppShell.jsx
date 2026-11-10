@@ -1,9 +1,13 @@
 import { useMemo, useState } from 'react';
 import { NavLink, useLocation } from 'react-router-dom';
 import { useAuth } from '../../contexts/AuthContext';
+import { useShop } from '../../contexts/ShopContext';
+import { shopTabLabel, shopTabPath } from '../../utils/sector';
 
 const DRAWER_ITEMS = [
   { key: 'home', label: 'Accueil', icon: '▦', to: '/' },
+  // Onglet opérationnel du mobile : son libellé suit le secteur (Boutique, Restaurant, Biens, Hôtel).
+  { key: 'shop', label: 'Boutique', icon: '🏪', to: '/boutique' },
   { key: 'wallet', label: 'Wallet', icon: '👛', to: '/wallet' },
   { key: 'finance', label: 'Finance', icon: '📈', to: '/finance' },
   { key: 'expenses', label: 'Dépenses', icon: '💸', to: '/expenses' },
@@ -40,6 +44,7 @@ function buildInitials(name) {
 
 function SidebarContent({ user, sellerProfile, logout, onNavigate }) {
   const location = useLocation();
+  const { activeShop } = useShop();
   const displayName = useMemo(() => buildDisplayName(user, sellerProfile), [user, sellerProfile]);
   const contactLine = useMemo(() => buildContactLine(user, sellerProfile), [user, sellerProfile]);
   const initials = useMemo(() => buildInitials(displayName), [displayName]);
@@ -60,18 +65,20 @@ function SidebarContent({ user, sellerProfile, logout, onNavigate }) {
 
       <nav className="flex flex-col gap-1 flex-1 overflow-y-auto">
         {DRAWER_ITEMS.map((item) => {
-          const active = location.pathname === item.to;
+          const to = item.key === 'shop' ? shopTabPath(activeShop?.sector) : item.to;
+          const active = to === '/' ? location.pathname === '/' : location.pathname === to || location.pathname.startsWith(`${to}/`);
+          const label = item.key === 'shop' ? shopTabLabel(activeShop?.sector) : item.label;
           return (
             <NavLink
               key={item.key}
-              to={item.to}
+              to={to}
               onClick={onNavigate}
               className={`flex items-center gap-3 px-3 py-2.5 rounded-xl text-sm font-medium transition ${
                 active ? 'bg-white/10 text-emerald' : 'text-white/70 hover:bg-white/5 hover:text-white'
               }`}
             >
               <span>{item.icon}</span>
-              <span className="flex-1">{item.label}</span>
+              <span className="flex-1">{label}</span>
               <span className="text-white/30">›</span>
             </NavLink>
           );
