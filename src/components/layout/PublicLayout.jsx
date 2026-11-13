@@ -2,9 +2,11 @@ import { useEffect } from 'react';
 import { Link } from 'react-router-dom';
 
 export const SUPPORT_EMAIL = 'gerometounkara@safehavensolving.com';
-export const SUPPORT_PHONE_DISPLAY = '+224 620 75 57 65';
-export const SUPPORT_PHONE_TEL = '+224620755765';
-export const SUPPORT_WHATSAPP_URL = 'https://wa.me/224620755765';
+// Numéro du service client KOUMI — le même que KOUMI PAI mobile, KOUMI
+// acheteur et le back-office (`AppConfigSettings.support_phone`).
+export const SUPPORT_PHONE_DISPLAY = '+224 613 34 48 43';
+export const SUPPORT_PHONE_TEL = '+224613344843';
+export const SUPPORT_WHATSAPP_URL = 'https://wa.me/224613344843';
 
 /** Mise en page des pages publiques (assistance, confidentialité) — accessibles sans connexion. */
 export function PublicLayout({ title, children }) {
