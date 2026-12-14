@@ -4,12 +4,12 @@
  * constate, prévient KOUMI, joint le livreur et valide la vente une fois la
  * commande livrée.
  *
- * Bon de cuisine : le mobile l'imprime en ESC/POS sur l'imprimante
- * Bluetooth « Cuisine ». Le serveur ne le rend qu'en octets ESC/POS
- * (`…/kitchen-ticket/print-escpos/`), sans aperçu image ni PDF : rien à
- * afficher ni à imprimer depuis un navigateur, on le dit simplement.
+ * Bon de cuisine : imprimé en ESC/POS sur l'imprimante Bluetooth « Cuisine »
+ * (Web Bluetooth), comme sur le mobile — automatiquement, une seule fois, quand
+ * la commande est constatée en préparation, ou par le bouton « Imprimer le bon
+ * de cuisine ».
  */
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useParams } from 'react-router-dom';
 import { AppButton, AppToast, useToast } from '../../components/ui';
 import { CenterMessage, PageHeader, Spinner } from '../../components/layout/ModulePage';
@@ -20,6 +20,14 @@ import { getFoodOrder, notifyKoumiAboutFoodOrder, validateFoodOrderSale } from '
 import { CourierCard, OrderActionPanel, PrepTimer, Timeline } from './orderParts';
 import { RestaurantPage, RetryButton } from './shared';
 import { errorMessage } from './utils';
+import { usePrinter } from '../printer/PrinterContext';
+import {
+  loadPrinterPrefs,
+  printKitchenTicket,
+  rememberKitchenTicketPrinted,
+  triggerAutoKitchenPrint,
+  wasKitchenTicketPrinted,
+} from '../printer/thermalPrinter';
 
 const PAYMENT_METHOD_LABELS = {
   cash: 'Paiement à la livraison',
@@ -49,8 +57,12 @@ function Row({ label, value, strong, tone }) {
   );
 }
 
-function OrderDetail({ orderId }) {
+function OrderDetail({ orderId, shop }) {
   const { toast, showToast } = useToast();
+  const { printers, print, ensureConnected } = usePrinter();
+  const [printingKitchen, setPrintingKitchen] = useState(false);
+  // `load` imprime le bon de cuisine ; la fonction change à chaque rendu, on la lit par un ref.
+  const printKitchenRef = useRef(null);
   const [order, setOrder] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
@@ -61,7 +73,14 @@ function OrderDetail({ orderId }) {
     setLoading(true);
     setError(null);
     try {
-      setOrder(await getFoodOrder(orderId));
+      const fresh = await getFoodOrder(orderId);
+      setOrder(fresh);
+      // Le bon de cuisine part quand KOUMI met la commande en préparation :
+      // on l'imprime à la constatation, une seule fois par commande.
+      if (fresh?.status === 'preparing' && !wasKitchenTicketPrinted(orderId)) {
+        rememberKitchenTicketPrinted(orderId);
+        printKitchenRef.current?.({ auto: true })?.catch?.(() => {});
+      }
     } catch (e) {
       setError(errorMessage(e, 'Impossible de charger la commande.'));
     } finally {
@@ -72,6 +91,52 @@ function OrderDetail({ orderId }) {
   useEffect(() => {
     load();
   }, [load]);
+
+  async function printKitchen({ auto = false } = {}) {
+    if (!printers.cuisine.savedDevice) {
+      if (!auto) {
+        showToast({ message: 'Aucune imprimante cuisine n’est configurée. Ajoutez-la dans Paramètres › Imprimantes.', type: 'error', duration: 5000 });
+      }
+      return;
+    }
+    if (printingKitchen) return;
+    setPrintingKitchen(true);
+    try {
+      const prefs = loadPrinterPrefs(shop?.id);
+      // Commande en ligne : toute la commande part en cuisine, sans catégorie à cocher.
+      const common = {
+        print: (bytes) => print(bytes, 'cuisine'),
+        foodOrderId: orderId,
+        paperWidth: prefs.cuisine.paperWidth,
+        charset: prefs.charset,
+      };
+      if (auto) {
+        const result = await triggerAutoKitchenPrint({
+          ...common,
+          autoPrint: prefs.cuisine.autoPrint,
+          isReady: printers.cuisine.isReady,
+          ensureConnected: () => ensureConnected('cuisine'),
+        });
+        if (result?.error) {
+          showToast({ message: `Commande confirmée. Le bon de cuisine n’a pas pu être envoyé : ${result.error}`, type: 'error', duration: 5000 });
+        }
+        return;
+      }
+      if (!printers.cuisine.isReady) {
+        const res = await ensureConnected('cuisine');
+        if (!res?.ok) {
+          showToast({ message: res?.error || 'Impossible de se connecter à l’imprimante cuisine.', type: 'error', duration: 5000 });
+          return;
+        }
+      }
+      const result = await printKitchenTicket(common);
+      if (result?.skipped) showToast({ message: 'Rien à préparer sur cette commande.' });
+      else if (!result?.ok) showToast({ message: result?.error ?? 'L’impression du bon de cuisine a échoué.', type: 'error', duration: 5000 });
+    } finally {
+      setPrintingKitchen(false);
+    }
+  }
+  printKitchenRef.current = printKitchen;
 
   async function handleNotify(notice, note) {
     setNotifying(true);
@@ -211,11 +276,17 @@ function OrderDetail({ orderId }) {
         <div className="flex flex-col gap-4">
           <PrepTimer order={order} />
           <OrderActionPanel order={order} busy={notifying} onNotify={handleNotify} />
-          {order.status !== 'cancelled' ? (
-            <p className="text-xs text-muted bg-neutral-bg rounded-xl px-3 py-2.5">
-              🧑‍🍳 Le bon de cuisine s’imprime depuis l’application KOUMI PAI, sur l’imprimante Bluetooth « Cuisine » : il n’existe
-              pas d’aperçu à imprimer depuis le navigateur.
-            </p>
+          {/* Bon de cuisine — manuel (auto-print cuisine désactivé) ou réimpression */}
+          {printers.cuisine.savedDevice && order.status !== 'cancelled' ? (
+            <button
+              type="button"
+              onClick={() => printKitchen()}
+              disabled={printingKitchen || notifying}
+              className="w-full py-3 rounded-xl text-white font-semibold cursor-pointer disabled:opacity-50"
+              style={{ backgroundColor: '#C2410C' }}
+            >
+              {printingKitchen ? 'Impression en cours…' : '🧑‍🍳 Imprimer le bon de cuisine'}
+            </button>
           ) : null}
           <CourierCard tracking={order.delivery_tracking} status={order.status} />
 
@@ -241,5 +312,5 @@ function OrderDetail({ orderId }) {
 
 export function RestaurantOrderDetailPage() {
   const { orderId } = useParams();
-  return <RestaurantPage wide>{() => <OrderDetail key={orderId} orderId={orderId} />}</RestaurantPage>;
+  return <RestaurantPage wide>{(shop) => <OrderDetail key={orderId} orderId={orderId} shop={shop} />}</RestaurantPage>;
 }

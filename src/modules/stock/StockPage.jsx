@@ -3,10 +3,15 @@
  * paginée côté serveur par 20 (« Voir plus » et chargement au défilement),
  * recherche nom / code-barres, rayon, statut Rupture / Stock bas, produits
  * stockables ou services ; totaux de `GET /inventory/summary/` sur tout le stock.
+ *
+ * Code-barres : une douchette tape directement dans la recherche ; le bouton ▥
+ * (produits stockables, comme le mobile) ouvre « Scanner pour rechercher » à
+ * la caméra — le code lu devient la recherche, « Voir le résultat » referme.
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { AppButton } from '../../components/ui';
+import { CodeScannerModal } from '../../components/scanner/CodeScannerModal';
 import { Chip, PageHeader, Spinner, CenterMessage } from '../../components/layout/ModulePage';
 import { ApiError, extractPagedResults } from '../../api/client';
 import { listProductCategories } from '../../api/partnerDomain';
@@ -139,6 +144,8 @@ export function StockPage({ shop }) {
   const [summary, setSummary] = useState(null);
   const [allCategories, setAllCategories] = useState([]);
   const [search, setSearch] = useState('');
+  const [scannerVisible, setScannerVisible] = useState(false);
+  const [scannedCode, setScannedCode] = useState('');
   const [debouncedSearch, setDebouncedSearch] = useState('');
   const [offerType, setOfferType] = useState('stockable');
   const [statusFilter, setStatusFilter] = useState('all');
@@ -250,6 +257,11 @@ export function StockPage({ shop }) {
 
   const isStock = offerType === 'stockable';
 
+  function closeScanner() {
+    setScannerVisible(false);
+    setScannedCode('');
+  }
+
   return (
     <>
       <PageHeader
@@ -334,8 +346,24 @@ export function StockPage({ shop }) {
         ))}
       </div>
 
-      <div className="mb-3">
-        <SearchField value={search} onChange={setSearch} placeholder="Rechercher nom ou code-barres…" />
+      <div className="mb-3 flex items-stretch gap-2">
+        <div className="flex-1 min-w-0">
+          <SearchField value={search} onChange={setSearch} placeholder="Rechercher nom ou code-barres…" />
+        </div>
+        {isStock ? (
+          <button
+            type="button"
+            onClick={() => {
+              setScannedCode('');
+              setScannerVisible(true);
+            }}
+            className="w-12 flex-shrink-0 rounded-xl bg-emerald text-white text-lg flex items-center justify-center cursor-pointer hover:opacity-90"
+            aria-label="Scanner pour rechercher"
+            title="Scanner pour rechercher"
+          >
+            ▥
+          </button>
+        ) : null}
       </div>
 
       {categories.length ? (
@@ -394,6 +422,35 @@ export function StockPage({ shop }) {
           />
         </>
       )}
+
+      <CodeScannerModal
+        visible={scannerVisible}
+        title="Scanner pour rechercher"
+        hint="Placez le code-barres du produit dans le cadre."
+        // Une lecture suffit (comme le mobile) : le code reste affiché jusqu'à « Voir le résultat ».
+        paused={Boolean(scannedCode)}
+        onScanned={(code) => {
+          if (scannedCode) return;
+          setScannedCode(code);
+          setSearch(code);
+        }}
+        onClose={closeScanner}
+        footer={
+          scannedCode ? (
+            <div className="text-center">
+              <p className="text-xs text-muted">Recherche lancée avec</p>
+              <p className="text-base font-semibold text-navy break-all">{scannedCode}</p>
+              <button
+                type="button"
+                onClick={closeScanner}
+                className="mt-2 w-full rounded-xl bg-emerald text-white py-2.5 text-sm font-semibold cursor-pointer"
+              >
+                Voir le résultat
+              </button>
+            </div>
+          ) : null
+        }
+      />
 
       <ExportModal visible={exportVisible} onClose={() => setExportVisible(false)} mode="stock" shopId={shopId} />
     </>

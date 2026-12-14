@@ -31,6 +31,7 @@ import * as tokenStorage from '../auth/tokenStorage';
 import { authDevLog } from '../utils/authDevLog';
 import { setPinUserId } from '../utils/securityPin';
 import { rememberAccount } from '../utils/accountHistory';
+import { requestWebPushPermissionAfterLogin, unregisterWebPush } from '../utils/pushNotifications';
 
 const AuthContext = createContext(null);
 
@@ -187,6 +188,9 @@ export function AuthProvider({ children }) {
         displayName: [payload.user?.first_name, payload.user?.last_name].filter(Boolean).join(' ').trim(),
         shopName: payload.seller_profile?.business_name || '',
       });
+      // Notifications push (koumi-pay demande la permission à la connexion) :
+      // le navigateur exige un geste, on profite du clic « Se connecter ».
+      requestWebPushPermissionAfterLogin();
     }
 
     authDevLog('session.ready', {
@@ -595,6 +599,8 @@ export function AuthProvider({ children }) {
 
   const logout = useCallback(async () => {
     sessionEpochRef.current += 1;
+    // Désabonnement push avant l'effacement du jeton (koumi-pay unregisterPushDevice).
+    await unregisterWebPush(accessRef.current).catch(() => {});
     await tokenStorage.clearTokens();
     clearPartnerApiAuth();
     accessRef.current = null;

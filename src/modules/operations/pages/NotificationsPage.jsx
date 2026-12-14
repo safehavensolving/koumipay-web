@@ -17,6 +17,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { CenterMessage, ModulePage, PageHeader, Spinner } from '../../../components/layout/ModulePage';
 import { getNotifications, markAllNotificationsRead, markNotificationRead, unwrap } from '../api';
+import { addPushReceivedListener, useWebPushPrompt } from '../../../utils/pushNotifications';
 
 const TYPE_META = {
   sale: { icon: '🧾', color: '#16A34A' },
@@ -109,6 +110,10 @@ function Notifications({ shop }) {
     }
   }, [shop.id, showRead]);
 
+  // Push reçu pendant que la page est ouverte : la liste se met à jour.
+  useEffect(() => addPushReceivedListener(() => load()), [load]);
+  const pushPrompt = useWebPushPrompt();
+
   useEffect(() => {
     load();
   }, [load]);
@@ -165,6 +170,22 @@ function Notifications({ shop }) {
           ) : null
         }
       />
+      {pushPrompt.visible ? (
+        <div className="flex flex-col sm:flex-row sm:items-center gap-3 rounded-2xl border border-emerald/30 bg-success-bg px-4 py-3 mb-4">
+          <p className="flex-1 text-sm text-navy">
+            🔔 <strong>Recevoir les notifications sur cet appareil</strong>
+            <span className="block text-xs text-muted">Ventes, paiements, alertes de stock et livraisons, même onglet fermé.</span>
+          </p>
+          <button
+            type="button"
+            onClick={pushPrompt.enable}
+            disabled={pushPrompt.busy}
+            className="rounded-xl bg-emerald px-4 py-2 text-sm font-semibold text-white cursor-pointer disabled:opacity-60"
+          >
+            {pushPrompt.busy ? 'Activation…' : 'Activer'}
+          </button>
+        </div>
+      ) : null}
       <div className="flex flex-wrap gap-2 mb-4">
         <button
           type="button"

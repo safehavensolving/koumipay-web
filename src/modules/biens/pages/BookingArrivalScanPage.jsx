@@ -11,14 +11,16 @@
  * **Aucune règle n'est rejouée ici.** Le serveur dit si l'arrivée peut être
  * confirmée (`can_confirm`) et sinon pourquoi (`blocked_reason`).
  *
- * Différence avec le mobile : pas de caméra imposée. Le code arrive par
+ * Le code arrive par
+ *   - « Scanner avec la caméra » (scanner partagé « Code d'arrivée », comme
+ *     le mobile ; il se referme sur la lecture). Toujours proposé : si le
+ *     navigateur ne sait pas lire les codes, le scanner l'explique,
  *   - une douchette 2D (elle tape le jeton puis Entrée, comme à la caisse),
- *   - un copier-coller du code,
- *   - la webcam, quand le navigateur sait lire un QR (`BarcodeDetector` :
- *     Chrome / Edge / Android). Ailleurs le bouton n'est pas proposé.
+ *   - un copier-coller du code.
  */
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { AppButton, AppModal, AppToast, useToast } from '../../../components/ui';
+import { AppButton, AppToast, useToast } from '../../../components/ui';
+import { CodeScannerModal } from '../../../components/scanner/CodeScannerModal';
 import { PageHeader } from '../../../components/layout/ModulePage';
 import { BiensPage } from '../BiensPage';
 import { confirmBookingArrival, scanBookingArrivalCode } from '../api';
@@ -47,73 +49,6 @@ const METHODS = [
 ];
 
 const money = (value) => formatAmount(value, 'GNF');
-
-const canReadQrWithCamera = () =>
-  typeof window !== 'undefined' && 'BarcodeDetector' in window && Boolean(navigator.mediaDevices?.getUserMedia);
-
-/** Lecture d'un QR à la webcam (BarcodeDetector). Rend le premier code lu. */
-function CameraScanModal({ visible, onScanned, onClose }) {
-  const videoRef = useRef(null);
-  const [error, setError] = useState('');
-
-  useEffect(() => {
-    if (!visible) return undefined;
-    let stream = null;
-    let timer = null;
-    let stopped = false;
-    setError('');
-
-    (async () => {
-      try {
-        // eslint-disable-next-line no-undef
-        const detector = new BarcodeDetector({ formats: ['qr_code'] });
-        stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' } });
-        if (stopped) return;
-        const video = videoRef.current;
-        video.srcObject = stream;
-        await video.play();
-        const tick = async () => {
-          if (stopped) return;
-          try {
-            const codes = await detector.detect(video);
-            const value = codes?.[0]?.rawValue;
-            if (value) {
-              onScanned(value);
-              return;
-            }
-          } catch {
-            // Image pas encore prête : on réessaie au tour suivant.
-          }
-          timer = window.setTimeout(tick, 250);
-        };
-        tick();
-      } catch (e) {
-        setError(
-          e?.name === 'NotAllowedError'
-            ? "L'accès à la caméra a été refusé. Autorisez-le dans le navigateur, ou utilisez la douchette."
-            : "La caméra n'a pas pu démarrer. Utilisez la douchette ou collez le code."
-        );
-      }
-    })();
-
-    return () => {
-      stopped = true;
-      if (timer) window.clearTimeout(timer);
-      stream?.getTracks().forEach((t) => t.stop());
-    };
-  }, [visible, onScanned]);
-
-  return (
-    <AppModal visible={visible} onClose={onClose} title="Code d'arrivée">
-      <p className="text-sm text-muted mb-3">Demandez au client d'afficher son code dans KOUMI, et placez le QR code face à la caméra.</p>
-      {error ? (
-        <p className="text-sm text-danger-text bg-danger-bg rounded-xl p-3">{error}</p>
-      ) : (
-        <video ref={videoRef} className="w-full rounded-xl bg-black aspect-square object-cover" muted playsInline />
-      )}
-    </AppModal>
-  );
-}
 
 function ArrivalScan({ variant }) {
   const P = modulePaths(variant);
@@ -255,16 +190,14 @@ function ArrivalScan({ variant }) {
           <p className="flex items-center gap-2 text-xs text-muted mt-2">
             <span className="size-2 rounded-full bg-[#16A34A]" aria-hidden /> Scanner prêt — la douchette valide toute seule.
           </p>
-          {canReadQrWithCamera() ? (
-            <AppButton
-              className="w-full mt-3"
-              variant="secondary"
-              label="Scanner avec la caméra"
-              icon={<span>📷</span>}
-              disabled={busy}
-              onPress={() => setCameraOpen(true)}
-            />
-          ) : null}
+          <AppButton
+            className="w-full mt-3"
+            variant="secondary"
+            label="Scanner avec la caméra"
+            icon={<span>📷</span>}
+            disabled={busy}
+            onPress={() => setCameraOpen(true)}
+          />
         </Section>
       ) : (
         <div className="flex flex-col gap-4">
@@ -331,7 +264,14 @@ function ArrivalScan({ variant }) {
         </div>
       )}
 
-      <CameraScanModal visible={cameraOpen} onScanned={readCode} onClose={() => setCameraOpen(false)} />
+      <CodeScannerModal
+        visible={cameraOpen}
+        title="Code d'arrivée"
+        subtitle="Demandez au client d'afficher son code dans KOUMI"
+        hint="Placez le QR code dans le cadre"
+        onScanned={readCode}
+        onClose={() => setCameraOpen(false)}
+      />
       <ConfirmDialog
         visible={confirmOpen}
         title="Confirmer l'arrivée"

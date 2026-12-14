@@ -1,11 +1,16 @@
 /**
  * Sélecteur des produits stockables d'une dépense stock (modal « Choisir des
- * produits » du mobile). Pas de caméra sur le web : le champ de recherche reçoit
- * aussi la saisie d'une douchette — Entrée sur un code-barres connu ajoute le
- * produit (+1 s'il est déjà choisi) et vide le champ.
+ * produits » du mobile). Le champ de recherche reçoit aussi la saisie d'une
+ * douchette — Entrée sur un code-barres connu ajoute le produit (+1 s'il est
+ * déjà choisi) et vide le champ.
+ *
+ * Bouton « Scanner » (comme le mobile) : caméra « Scanner code-barres ». Code
+ * connu → produit ajouté (+1) et retour à la liste ; code inconnu → il
+ * devient la recherche, le scanner affiche « Code détecté » et « Continuer ».
  */
 import { useMemo, useRef, useState } from 'react';
 import { AppButton, AppModal } from '../../../components/ui';
+import { CodeScannerModal } from '../../../components/scanner/CodeScannerModal';
 import { formatGnf } from '../../../utils/money';
 import { INPUT } from '../components';
 
@@ -85,6 +90,8 @@ export function StockProductPicker({
 }) {
   const [search, setSearch] = useState('');
   const [scanMsg, setScanMsg] = useState(null);
+  const [scannerVisible, setScannerVisible] = useState(false);
+  const [scannedCode, setScannedCode] = useState('');
   const inputRef = useRef(null);
 
   const filtered = useMemo(() => {
@@ -118,60 +125,122 @@ export function StockProductPicker({
     inputRef.current?.focus();
   }
 
+  function openScanner() {
+    setScannedCode('');
+    setScannerVisible(true);
+  }
+
+  function closeScanner() {
+    setScannerVisible(false);
+    setScannedCode('');
+    window.setTimeout(() => inputRef.current?.focus(), 0);
+  }
+
+  function handleCameraScanned(raw) {
+    if (scannedCode) return;
+    const code = String(raw || '').trim();
+    const match = stockables.find((item) => String(item.barcode || '').trim() === code);
+    if (match) {
+      onAddByBarcode(match);
+      setScanMsg({ ok: true, text: `✓ ${match.name} ajouté` });
+      window.setTimeout(() => setScanMsg(null), 2000);
+      closeScanner();
+      return;
+    }
+    setScannedCode(code);
+    setSearch(code);
+  }
+
   return (
-    <AppModal visible={visible} onClose={onClose} title="Choisir des produits" scrollable className="sm:max-w-2xl">
-      <p className="text-xs text-muted -mt-1 mb-3">Sélectionnez et ajustez la quantité de chaque article</p>
-      <input
-        ref={inputRef}
-        autoFocus
-        className={INPUT}
-        value={search}
-        onChange={(e) => setSearch(e.target.value)}
-        onKeyDown={(e) => {
-          if (e.key === 'Enter') {
-            e.preventDefault();
-            handleEnter();
-          }
-        }}
-        placeholder="Nom ou code-barres du produit"
-      />
-      <p className="text-[11px] text-muted mt-1">▥ Douchette : scannez le code-barres, le produit est ajouté directement.</p>
-      {scanMsg ? (
-        <p className={`mt-2 text-sm font-semibold rounded-lg px-3 py-2 text-white ${scanMsg.ok ? 'bg-emerald' : 'bg-danger'}`}>{scanMsg.text}</p>
-      ) : null}
-
-      <div className="mt-3">
-        {loading ? (
-          <div className="flex items-center justify-center gap-2 py-8 text-sm text-muted">
-            <span className="size-4 rounded-full border-2 border-emerald border-t-transparent animate-spin" />
-            Chargement des produits…
-          </div>
-        ) : filtered.length === 0 ? (
-          <p className="text-sm text-muted text-center py-8">{error || 'Aucun produit stockable trouvé pour cette recherche.'}</p>
-        ) : (
-          <div className="grid sm:grid-cols-2 gap-2">
-            {filtered.slice(0, 200).map((item) => (
-              <ProductQuickCard
-                key={item.id}
-                item={item}
-                qty={qtyById.get(item.id) || 0}
-                onToggle={() => onToggle(item)}
-                onIncrement={() => onIncrement(item)}
-                onDecrement={() => onDecrement(item)}
-              />
-            ))}
-          </div>
-        )}
-        {filtered.length > 200 ? (
-          <p className="text-xs text-muted text-center mt-2">{filtered.length - 200} autres produits — affinez la recherche.</p>
-        ) : null}
-      </div>
-
-      {stockLines.length > 0 ? (
-        <div className="sticky bottom-0 bg-white pt-3 mt-3">
-          <AppButton label={`✓ Valider la sélection (${stockLines.length})`} className="w-full" onPress={onClose} />
+    <>
+      <AppModal visible={visible} onClose={onClose} title="Choisir des produits" scrollable className="sm:max-w-2xl">
+        <p className="text-xs text-muted -mt-1 mb-3">Sélectionnez et ajustez la quantité de chaque article</p>
+        <div className="flex gap-2">
+          <input
+            ref={inputRef}
+            autoFocus
+            className={`${INPUT} flex-1 min-w-0`}
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') {
+                e.preventDefault();
+                handleEnter();
+              }
+            }}
+            placeholder="Nom ou code-barres du produit"
+          />
+          <button
+            type="button"
+            onClick={openScanner}
+            className="flex-shrink-0 flex items-center gap-1.5 rounded-xl bg-emerald text-white px-3 text-sm font-semibold cursor-pointer hover:opacity-90"
+          >
+            <span aria-hidden>▥</span> Scanner
+          </button>
         </div>
-      ) : null}
-    </AppModal>
+        <p className="text-[11px] text-muted mt-1">▥ Douchette : scannez le code-barres, le produit est ajouté directement.</p>
+        {scanMsg ? (
+          <p className={`mt-2 text-sm font-semibold rounded-lg px-3 py-2 text-white ${scanMsg.ok ? 'bg-emerald' : 'bg-danger'}`}>{scanMsg.text}</p>
+        ) : null}
+
+        <div className="mt-3">
+          {loading ? (
+            <div className="flex items-center justify-center gap-2 py-8 text-sm text-muted">
+              <span className="size-4 rounded-full border-2 border-emerald border-t-transparent animate-spin" />
+              Chargement des produits…
+            </div>
+          ) : filtered.length === 0 ? (
+            <p className="text-sm text-muted text-center py-8">{error || 'Aucun produit stockable trouvé pour cette recherche.'}</p>
+          ) : (
+            <div className="grid sm:grid-cols-2 gap-2">
+              {filtered.slice(0, 200).map((item) => (
+                <ProductQuickCard
+                  key={item.id}
+                  item={item}
+                  qty={qtyById.get(item.id) || 0}
+                  onToggle={() => onToggle(item)}
+                  onIncrement={() => onIncrement(item)}
+                  onDecrement={() => onDecrement(item)}
+                />
+              ))}
+            </div>
+          )}
+          {filtered.length > 200 ? (
+            <p className="text-xs text-muted text-center mt-2">{filtered.length - 200} autres produits — affinez la recherche.</p>
+          ) : null}
+        </div>
+
+        {stockLines.length > 0 ? (
+          <div className="sticky bottom-0 bg-white pt-3 mt-3">
+            <AppButton label={`✓ Valider la sélection (${stockLines.length})`} className="w-full" onPress={onClose} />
+          </div>
+        ) : null}
+      </AppModal>
+
+      <CodeScannerModal
+        visible={visible && scannerVisible}
+        title="Scanner code-barres"
+        hint="Placez le code-barres du produit dans le cadre."
+        // Une lecture à la fois : un code inconnu reste affiché jusqu'à « Continuer ».
+        paused={Boolean(scannedCode)}
+        onScanned={handleCameraScanned}
+        onClose={closeScanner}
+        footer={
+          scannedCode ? (
+            <div className="text-center">
+              <p className="text-xs text-muted">Code détecté</p>
+              <p className="text-base font-semibold text-navy break-all">{scannedCode}</p>
+              <button
+                type="button"
+                onClick={closeScanner}
+                className="mt-2 w-full rounded-xl bg-emerald text-white py-2.5 text-sm font-semibold cursor-pointer"
+              >
+                Continuer
+              </button>
+            </div>
+          ) : null
+        }
+      />
+    </>
   );
 }

@@ -10,7 +10,12 @@
  *   de « Poursuivre ». Le filtrage ne suit pas chaque caractère : il part à
  *   Entrée, ou après une courte pause de frappe humaine (une douchette tape
  *   tout son code puis Entrée bien avant).
- * Pas de caméra sur le web.
+ * - Caméra (bouton ▥ à côté de la recherche, comme le mobile) : scanner
+ *   « Scanner un produit » en série — chaque lecture passe par le même
+ *   `resolveScannedCode` que la douchette (+1, bip, bandeau), le scanner
+ *   reste ouvert ; le pied montre le retour du dernier scan, les articles
+ *   choisis et « Voir la liste ». `autoOpenScanner` l'ouvre directement à
+ *   l'ouverture du sélecteur (« Scanner produit » de l'accueil).
  */
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { formatGnf } from '../../../utils/money';
@@ -18,6 +23,7 @@ import { buildBarcodeIndex, findByScannedCode } from '../barcode';
 import { findInventoryProductByBarcode } from '../api';
 import { playScanError, playScanOk, primeScanSounds } from '../scanSound';
 import { FullPanel, PanelHeader } from './fields';
+import { CodeScannerModal } from '../../../components/scanner/CodeScannerModal';
 import { SERVICE_COLOR } from '../helpers';
 
 const ROW_H = 64;
@@ -168,6 +174,7 @@ function WindowedList({ items, renderRow, resetKey, empty, footer }) {
 export function StockPickerModal({
   visible,
   initialTab = 'stock',
+  autoOpenScanner = false,
   products,
   loadingProducts,
   catalogProgress = null,
@@ -187,6 +194,11 @@ export function StockPickerModal({
   const [activeTab, setActiveTab] = useState('stock');
   const [scanFeedback, setScanFeedback] = useState(null); // { tone: 'ok'|'warn'|'info', text }
   const [fieldFocused, setFieldFocused] = useState(false);
+  const [scannerVisible, setScannerVisible] = useState(false);
+  const [scannedCount, setScannedCount] = useState(0);
+  const [resolving, setResolving] = useState(false);
+  const scannerVisibleRef = useRef(false);
+  scannerVisibleRef.current = scannerVisible;
   const scanFeedbackTimer = useRef(null);
   const typingTimer = useRef(null);
 
@@ -199,6 +211,9 @@ export function StockPickerModal({
     setSvcCatFilter('all');
     setActiveTab(initialTab === 'service' ? 'service' : 'stock');
     setScanFeedback(null);
+    setScannerVisible(autoOpenScanner);
+    setScannedCount(0);
+    setResolving(false);
     primeScanSounds();
     const id = setTimeout(() => searchRef.current?.focus(), 50);
     return () => clearTimeout(id);
@@ -218,6 +233,8 @@ export function StockPickerModal({
     if (!visible) return undefined;
     const onKey = (e) => {
       if (e.key === 'Escape') {
+        // Caméra ouverte : Échap ne ferme que le scanner (il l'écoute lui-même).
+        if (scannerVisibleRef.current) return;
         onClose?.();
         return;
       }
@@ -340,6 +357,7 @@ export function StockPickerModal({
   function addScannedProduct(product) {
     const nextQty = (selections[product.id] || 0) + 1;
     setSelections((prev) => ({ ...prev, [product.id]: (prev[product.id] || 0) + 1 }));
+    setScannedCount((c) => c + 1);
     showScanFeedback('ok', `${product.name} ajouté — quantité ${nextQty}`);
     playScanOk();
   }
@@ -393,6 +411,29 @@ export function StockPickerModal({
     setAppliedSearch('');
     searchRef.current?.focus();
     await resolveScannedCode(code);
+  }
+
+  /** Caméra : lecture en série, même chemin que la douchette. */
+  async function handleCameraScanned(raw) {
+    const code = String(raw || '').trim();
+    if (!code || resolving) return;
+    setResolving(true);
+    try {
+      await resolveScannedCode(code);
+    } finally {
+      setResolving(false);
+    }
+  }
+
+  function openScanner() {
+    primeScanSounds();
+    setScannerVisible(true);
+  }
+
+  /** Retour à la liste : la douchette doit retrouver le champ sans clic. */
+  function closeScanner() {
+    setScannerVisible(false);
+    setTimeout(() => searchRef.current?.focus(), 50);
   }
 
   function onSearchChange(text) {
@@ -485,47 +526,59 @@ export function StockPickerModal({
         </div>
 
         <div className="px-3">
-          <div
-            className={`flex items-center gap-2 rounded-xl border-2 bg-white px-3 py-2 ${
-              fieldFocused ? 'border-emerald' : 'border-border'
-            }`}
-          >
-            <span className="text-muted">🔍</span>
-            <input
-              ref={searchRef}
-              type="text"
-              value={search}
-              onChange={(e) => onSearchChange(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter') {
-                  e.preventDefault();
-                  handleScanSubmit();
-                }
-              }}
-              onFocus={() => setFieldFocused(true)}
-              onBlur={() => setFieldFocused(false)}
-              placeholder="Recherche par nom ou code-barres…"
-              autoComplete="off"
-              autoCorrect="off"
-              autoCapitalize="none"
-              spellCheck={false}
-              className="flex-1 min-w-0 outline-none bg-transparent text-navy placeholder:text-muted text-[15px]"
-            />
-            {search.length > 0 ? (
-              <button
-                type="button"
-                tabIndex={-1}
-                onClick={() => {
-                  setSearch('');
-                  setAppliedSearch('');
-                  searchRef.current?.focus();
+          <div className="flex items-stretch gap-2">
+            <div
+              className={`flex-1 min-w-0 flex items-center gap-2 rounded-xl border-2 bg-white px-3 py-2 ${
+                fieldFocused ? 'border-emerald' : 'border-border'
+              }`}
+            >
+              <span className="text-muted">🔍</span>
+              <input
+                ref={searchRef}
+                type="text"
+                value={search}
+                onChange={(e) => onSearchChange(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    handleScanSubmit();
+                  }
                 }}
-                className="text-muted hover:text-navy cursor-pointer"
-                aria-label="Effacer"
-              >
-                ✕
-              </button>
-            ) : null}
+                onFocus={() => setFieldFocused(true)}
+                onBlur={() => setFieldFocused(false)}
+                placeholder="Recherche par nom ou code-barres…"
+                autoComplete="off"
+                autoCorrect="off"
+                autoCapitalize="none"
+                spellCheck={false}
+                className="flex-1 min-w-0 outline-none bg-transparent text-navy placeholder:text-muted text-[15px]"
+              />
+              {search.length > 0 ? (
+                <button
+                  type="button"
+                  tabIndex={-1}
+                  onClick={() => {
+                    setSearch('');
+                    setAppliedSearch('');
+                    searchRef.current?.focus();
+                  }}
+                  className="text-muted hover:text-navy cursor-pointer"
+                  aria-label="Effacer"
+                >
+                  ✕
+                </button>
+              ) : null}
+            </div>
+            <button
+              type="button"
+              tabIndex={-1}
+              onClick={openScanner}
+              className="w-12 flex-shrink-0 rounded-xl bg-emerald text-white text-lg flex items-center justify-center cursor-pointer hover:opacity-90"
+              aria-label="Scanner avec la caméra"
+              title="Scanner avec la caméra"
+            >
+              ▥
+            </button>
           </div>
           <div className="flex items-center gap-2 mt-1.5 text-[12px] text-success-text">
             <span className="size-2 rounded-full bg-success-bright" />
@@ -601,6 +654,64 @@ export function StockPickerModal({
           ✓ {selectedCount > 0 ? `Poursuivre (${selectedCount} article${selectedCount > 1 ? 's' : ''})` : 'Poursuivre'}
         </button>
       </div>
+
+      <CodeScannerModal
+        visible={scannerVisible}
+        title={scannedCount > 0 ? `Scanner un produit · ${scannedCount} scann${scannedCount > 1 ? 'és' : 'é'}` : 'Scanner un produit'}
+        subtitle="Code-barres du produit stockable"
+        hint="Placez le code-barres dans le cadre"
+        paused={resolving}
+        onScanned={handleCameraScanned}
+        onClose={closeScanner}
+        footer={
+          <div className="space-y-2">
+            {scanFeedback ? (
+              <div className={`rounded-xl px-3 py-2 text-[13px] font-semibold truncate ${feedbackClass}`}>
+                {scanFeedback.tone === 'ok' ? '✓ ' : scanFeedback.tone === 'warn' ? '✕ ' : '🔍 '}
+                {scanFeedback.text}
+              </div>
+            ) : null}
+            {selectedCount > 0 ? (
+              <div className="flex gap-2 overflow-x-auto pb-1">
+                {Object.entries(selections).map(([id, qty]) => {
+                  const p = productById.get(String(id));
+                  if (!p || !(qty > 0)) return null;
+                  return (
+                    <div key={id} className="relative flex-shrink-0 w-36 rounded-xl border border-border bg-light-gray p-2 pr-7">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setSelections((prev) => {
+                            const next = { ...prev };
+                            delete next[id];
+                            return next;
+                          })
+                        }
+                        className="absolute top-1.5 right-1.5 size-5 rounded-md text-danger text-xs flex items-center justify-center cursor-pointer hover:bg-white"
+                        aria-label={`Retirer ${p.name}`}
+                      >
+                        🗑
+                      </button>
+                      <p className="text-[12px] font-semibold text-navy line-clamp-2">{p.name}</p>
+                      <p className="text-[11px] text-muted">
+                        × {qty} · {p.current_stock ?? '?'} en stock
+                      </p>
+                      {p.barcode ? <p className="text-[10px] text-muted truncate">▥ {p.barcode}</p> : null}
+                    </div>
+                  );
+                })}
+              </div>
+            ) : null}
+            <button
+              type="button"
+              onClick={closeScanner}
+              className="w-full py-3 rounded-xl bg-navy text-white font-semibold cursor-pointer"
+            >
+              ☰ Voir la liste
+            </button>
+          </div>
+        }
+      />
     </FullPanel>
   );
 }

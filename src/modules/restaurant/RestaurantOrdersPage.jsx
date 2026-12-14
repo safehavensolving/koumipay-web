@@ -1,13 +1,15 @@
 /**
  * Commandes en ligne du restaurant — portage de RestaurantOrdersScreen
  * (Master 3 §3) : six statuts, compteurs indépendants de l'onglet, recherche
- * par numéro / client / montant. Pas de caméra : une douchette tape le
- * numéro dans la recherche et Entrée ouvre la fiche si une seule commande
- * correspond (même logique que le scan du mobile).
+ * par numéro / client / montant. Le bouton ▣ de la recherche ouvre la caméra
+ * (« Scanner une commande », QR ou code-barres présenté par le client) ; une
+ * douchette tape le numéro dans la recherche et Entrée fait de même : une
+ * seule commande correspond → sa fiche ; aucune sous l'onglet → « Toutes ».
  */
 import { useCallback, useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { AppButton } from '../../components/ui';
+import { CodeScannerModal } from '../../components/scanner/CodeScannerModal';
 import { CenterMessage, PageHeader, Spinner } from '../../components/layout/ModulePage';
 import { StatusPill } from '../../components/boutique/orderStatus';
 import { extractPagedResults } from '../../api/client';
@@ -19,6 +21,17 @@ import { errorMessage } from './utils';
 
 const STATUS_FILTERS = [{ key: '', label: 'Toutes' }, ...FOOD_ORDER_STATUSES];
 const PAGE_SIZE = 100;
+
+/**
+ * Numéro de commande contenu dans un code scanné, ou le code brut (copie de
+ * `orderNumberFromScan`, OrderSearchBar mobile) : le QR du client peut porter
+ * le numéro seul ou une URL qui le contient.
+ */
+function orderNumberFromScan(code) {
+  const text = String(code ?? '').trim();
+  const match = text.toUpperCase().match(/\b([A-Z]{2}-\d{8}-\d{4})\b/);
+  return match ? match[1] : text;
+}
 
 const EMPTY_MESSAGES = {
   '': 'Aucune commande pour le moment.',
@@ -62,6 +75,7 @@ function Orders({ shop }) {
   const navigate = useNavigate();
   const [statusFilter, setStatusFilter] = useState('');
   const [query, setQuery] = useState('');
+  const [scannerOpen, setScannerOpen] = useState(false);
   const [orders, setOrders] = useState([]);
   const [next, setNext] = useState(null);
   const [page, setPage] = useState(1);
@@ -123,6 +137,24 @@ function Orders({ shop }) {
     else if (!visible.length && statusFilter) setStatusFilter('');
   }
 
+  // Code présenté par le client (comme le mobile) : le scanner se referme, le
+  // numéro devient la recherche ; une seule commande → sa fiche ; rien sous
+  // l'onglet courant → « Toutes », la recherche reste posée.
+  function handleScanned(code) {
+    const text = orderNumberFromScan(code);
+    setScannerOpen(false);
+    setQuery(text);
+    const matches = filterOrders(orders, text);
+    if (matches.length === 1) {
+      navigate(`/restaurant/commandes/${matches[0].id}`);
+      return;
+    }
+    if (!matches.length && statusFilter) {
+      setStatusFilter('');
+      setOrders([]);
+    }
+  }
+
   return (
     <>
       <PageHeader title="Commandes" subtitle={shop.name} backTo="/restaurant" />
@@ -171,6 +203,15 @@ function Orders({ shop }) {
             ✕
           </button>
         ) : null}
+        <button
+          type="button"
+          onClick={() => setScannerOpen(true)}
+          className="size-8 flex-shrink-0 rounded-lg bg-emerald text-white flex items-center justify-center cursor-pointer hover:opacity-90"
+          aria-label="Scanner le code d'une commande"
+          title="Scanner le code d'une commande"
+        >
+          ▣
+        </button>
       </div>
 
       {loading ? (
@@ -198,6 +239,14 @@ function Orders({ shop }) {
           ) : null}
         </div>
       )}
+
+      <CodeScannerModal
+        visible={scannerOpen}
+        title="Scanner une commande"
+        subtitle="QR ou code-barres présenté par le client"
+        onScanned={handleScanned}
+        onClose={() => setScannerOpen(false)}
+      />
     </>
   );
 }

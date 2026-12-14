@@ -260,11 +260,26 @@ export function AccountPage() {
           <MetaBlock label="Ville" value={sellerProfile?.activity_city || sellerProfile?.city || '—'} />
           <MetaBlock label="Statut" value={accountStatusLabel} />
           <MetaBlock
-            label="Sous-section"
-            value={accountSector === 'boutique' ? sellerProfile?.activity_subsector || '—' : '—'}
+            label="Type de produit"
+            value={accountSector === 'boutique' ? activeShop?.boutique_category_label || '—' : '—'}
           />
           <MetaBlock label="Adresse" value={activeShop?.address || '—'} />
         </div>
+
+        {accountSector === 'boutique' &&
+        Array.isArray(activeShop?.boutique_subcategory_labels) &&
+        activeShop.boutique_subcategory_labels.length > 0 ? (
+          <div className="mt-4">
+            <p className="text-xs font-medium text-muted mb-1.5">Sous-catégories</p>
+            <div className="flex flex-wrap gap-1.5">
+              {activeShop.boutique_subcategory_labels.map((label) => (
+                <span key={label} className="text-xs font-medium bg-success-bg text-emerald rounded-full px-2.5 py-1">
+                  {label}
+                </span>
+              ))}
+            </div>
+          </div>
+        ) : null}
 
         {editingProfile && (
           <form onSubmit={saveProfile} className="mt-5 pt-5 border-t border-border flex flex-col gap-4">
@@ -414,6 +429,12 @@ export function AccountPage() {
         title="Personnaliser les documents"
         subtitle="Logo, modèles, téléphone, pied de page et aperçu de configuration."
         onPress={() => navigate('/account/documents')}
+      />
+      <ActionRow
+        icon="🖨️"
+        title="Imprimante thermique"
+        subtitle="Connecter une mini-imprimante Bluetooth pour imprimer les reçus."
+        onPress={() => navigate('/account/imprimantes')}
       />
 
       <ActionRow icon="↪️" title="Déconnexion" subtitle="Quitter cette session ou changer de compte." onPress={requestLogout} tone="danger" />

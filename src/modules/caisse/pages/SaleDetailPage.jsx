@@ -4,9 +4,10 @@
  * vente, articles, encaissement d'un paiement, documents liés / à générer,
  * aperçu du reçu ou du PDF A4 (rendu serveur), annulation.
  *
- * Web : pas d'impression Bluetooth ni de bon de cuisine. « Voir / imprimer le
- * reçu » ouvre l'aperçu PNG 80 mm du serveur dans un nouvel onglet. Les
- * documents s'ouvrent en aperçu (pas d'écran « détail de facture » ici).
+ * Impression thermique Bluetooth comme sur le mobile : « Imprimer le reçu »
+ * (imprimante Caisse connectée) et « Imprimer le bon de cuisine » (restaurant,
+ * imprimante Cuisine affectée). « Voir / imprimer le reçu » ouvre en plus
+ * l'aperçu PNG du serveur. Les documents s'ouvrent en aperçu.
  */
 import { useCallback, useEffect, useState } from 'react';
 import { useLocation, useParams } from 'react-router-dom';
@@ -14,6 +15,9 @@ import { ApiError } from '../../../api/client';
 import { CenterMessage, ModulePage, PageHeader, Spinner } from '../../../components/layout/ModulePage';
 import { AppModal, AppToast, ConfirmModal, useToast } from '../../../components/ui';
 import { formatGnf } from '../../../utils/money';
+import { usePrinter } from '../../printer/PrinterContext';
+import { loadPrinterPrefs, printKitchenTicket, printReceiptViaBackend } from '../../printer/thermalPrinter';
+import { isRestaurantSector } from '../../restaurant/utils';
 import {
   cancelSale,
   createSaleDocument,
@@ -103,8 +107,12 @@ function DocumentRow({ doc, onOpen }) {
   );
 }
 
-function SaleDetail({ saleId }) {
+function SaleDetail({ saleId, shop }) {
   const location = useLocation();
+  const kitchenEnabled = isRestaurantSector(shop);
+  const { isReady: printerReady, print: printerPrint, printers, ensureConnected } = usePrinter();
+  const [isPrinting, setIsPrinting] = useState(false);
+  const [isPrintingKitchen, setIsPrintingKitchen] = useState(false);
   const backTo = location.state?.fromSale ? '/venterapide' : location.state?.from || '/historique';
   const { toast, showToast } = useToast();
 
@@ -313,6 +321,61 @@ function SaleDetail({ saleId }) {
   if (!sale) return null;
 
   const cancelled = sale.is_cancelled;
+
+  async function handlePrint() {
+    if (!printerReady || !sale) return;
+    const doc = documents.find((d) => d.document_type === 'receipt');
+    if (!doc?.id) {
+      setAlert({ title: 'Impression', message: 'Aucun reçu disponible pour cette vente.' });
+      return;
+    }
+    setIsPrinting(true);
+    try {
+      const prefs = loadPrinterPrefs(shop?.id);
+      const { ok, error } = await printReceiptViaBackend(doc.id, { print: printerPrint, paperWidth: prefs.paperWidth });
+      if (!ok) setAlert({ title: "Erreur d'impression", message: error ?? "L'impression a échoué." });
+    } finally {
+      setIsPrinting(false);
+    }
+  }
+
+  // « Imprimer le bon de cuisine » : toujours disponible quand une imprimante
+  // Cuisine est affectée (indispensable si son impression automatique est coupée).
+  async function handlePrintKitchen() {
+    if (!sale || isPrintingKitchen) return;
+    setIsPrintingKitchen(true);
+    try {
+      const prefs = loadPrinterPrefs(shop?.id);
+      if (!prefs.cuisine.categories.length) {
+        setAlert({
+          title: 'Bon de cuisine',
+          message: "Aucune catégorie n'est cochée pour la cuisine. Choisissez-les dans Paramètres › Imprimantes.",
+        });
+        return;
+      }
+      if (!printers.cuisine.isReady) {
+        const res = await ensureConnected('cuisine');
+        if (!res?.ok) {
+          setAlert({ title: 'Imprimante cuisine', message: res?.error || "Impossible de se connecter à l'imprimante cuisine." });
+          return;
+        }
+      }
+      const result = await printKitchenTicket({
+        print: (bytes) => printerPrint(bytes, 'cuisine'),
+        saleId: sale.id,
+        categories: prefs.cuisine.categories,
+        paperWidth: prefs.cuisine.paperWidth,
+        charset: prefs.charset,
+      });
+      if (result?.skipped) {
+        setAlert({ title: 'Bon de cuisine', message: 'Rien à préparer : cette vente ne contient aucun produit non stockable des catégories cochées.' });
+      } else if (!result?.ok) {
+        setAlert({ title: "Erreur d'impression", message: result?.error ?? "L'impression du bon de cuisine a échoué." });
+      }
+    } finally {
+      setIsPrintingKitchen(false);
+    }
+  }
   const remaining = Number(sale.remaining_amount ?? 0);
   const primaryDoc = documents.find((d) => d.document_type === 'invoice' || d.document_type === 'receipt');
   const psLabel = (() => {
@@ -577,7 +640,32 @@ function SaleDetail({ saleId }) {
             </Card>
           ) : null}
 
-          {/* ── Reçu (aperçu serveur, remplace l'impression Bluetooth) ── */}
+          {/* ── Impression thermique (imprimante Caisse) ── */}
+          {!cancelled && !isProforma && printerReady ? (
+            <button
+              type="button"
+              onClick={handlePrint}
+              disabled={busy || isPrinting}
+              className="w-full mb-3 py-3 rounded-xl bg-emerald text-white font-semibold cursor-pointer disabled:opacity-50"
+            >
+              {isPrinting ? 'Impression en cours…' : '🖨️ Imprimer le reçu'}
+            </button>
+          ) : null}
+
+          {/* ── Bon de cuisine (imprimante Cuisine) ── */}
+          {!cancelled && !isProforma && kitchenEnabled && printers.cuisine.savedDevice ? (
+            <button
+              type="button"
+              onClick={handlePrintKitchen}
+              disabled={busy || isPrintingKitchen}
+              className="w-full mb-3 py-3 rounded-xl text-white font-semibold cursor-pointer disabled:opacity-50"
+              style={{ backgroundColor: '#C2410C' }}
+            >
+              {isPrintingKitchen ? 'Impression en cours…' : '🧑‍🍳 Imprimer le bon de cuisine'}
+            </button>
+          ) : null}
+
+          {/* ── Reçu (aperçu serveur) ── */}
           {!cancelled && !isProforma && receiptDoc ? (
             <button
               type="button"
@@ -719,5 +807,5 @@ function SaleDetail({ saleId }) {
 
 export function SaleDetailPage() {
   const { saleId } = useParams();
-  return <ModulePage>{() => <SaleDetail key={saleId} saleId={saleId} />}</ModulePage>;
+  return <ModulePage>{(shop) => <SaleDetail key={saleId} saleId={saleId} shop={shop} />}</ModulePage>;
 }

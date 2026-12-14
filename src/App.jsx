@@ -1,6 +1,12 @@
+import { useEffect } from 'react';
 import { BrowserRouter, Route, Routes } from 'react-router-dom';
 import { AuthProvider } from './contexts/AuthContext';
 import { ShopProvider } from './contexts/ShopContext';
+import { PrinterProvider } from './modules/printer/PrinterContext';
+import { PrinterSettingsPage } from './modules/printer/PrinterSettingsPage';
+import { useAuth } from './contexts/AuthContext';
+import { usePushNotifications } from './utils/pushNotifications';
+import { startPlanningReminders } from './modules/operations/planningReminders';
 import { RequireAuth, RequireToken, RedirectIfAuthed } from './routes/RequireAuth';
 import { ScrollToTop } from './routes/ScrollToTop';
 import { LoginPage } from './pages/auth/LoginPage';
@@ -50,11 +56,25 @@ const MODULE_ROUTES = [
 ];
 
 
+/**
+ * Notifications de l'appareil, comme koumi-pay : abonnement push dès qu'un
+ * vendeur est connecté, et rappels du planning tant qu'un onglet est ouvert.
+ */
+function PushNotificationsBridge() {
+  const { user } = useAuth();
+  usePushNotifications(user);
+  const userId = user?.id || null;
+  useEffect(() => (userId ? startPlanningReminders() : undefined), [userId]);
+  return null;
+}
+
 function App() {
   return (
     <BrowserRouter>
       <AuthProvider>
         <ShopProvider>
+        <PrinterProvider>
+        <PushNotificationsBridge />
         <ScrollToTop />
         <Routes>
           <Route
@@ -98,6 +118,7 @@ function App() {
             <Route path="/account/delete" element={<DeleteAccountPage />} />
             <Route path="/account/geolocation" element={<GeolocationPage />} />
             <Route path="/account/security" element={<SecurityPage />} />
+            <Route path="/account/imprimantes" element={<PrinterSettingsPage />} />
             <Route path="/boutique" element={<BoutiquePage />} />
             <Route path="/boutique/commandes" element={<BoutiqueOrdersPage />} />
             <Route path="/boutique/commandes/:orderId" element={<BoutiqueOrderDetailPage />} />
@@ -114,6 +135,7 @@ function App() {
             ))}
           </Route>
         </Routes>
+        </PrinterProvider>
         </ShopProvider>
       </AuthProvider>
     </BrowserRouter>

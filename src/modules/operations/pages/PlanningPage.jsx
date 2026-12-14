@@ -6,9 +6,9 @@
  * suppression, « Marquer terminé ». Enregistré dans ce navigateur
  * (localStorage), comme le mobile l'enregistre sur le téléphone.
  *
- * Écart assumé : **pas de rappel par notification** sur le web (le mobile
- * programme une notification locale) ; l'écran le dit au lieu de proposer un
- * interrupteur qui ne ferait rien.
+ * Rappels comme sur le mobile (« Activer rappel », 10 min à 1 jour avant) :
+ * notification du navigateur, affichée tant qu'un onglet KOUMI PAI est ouvert
+ * (voir planningReminders.js).
  */
 import { useCallback, useMemo, useState } from 'react';
 import { ModulePage, PageHeader, Chip } from '../../../components/layout/ModulePage';
@@ -19,12 +19,14 @@ import {
   listPlanningAppointments,
   monthBounds,
   monthGrid,
+  REMINDER_OPTIONS,
   removePlanningAppointment,
   savePlanningAppointment,
   setPlanningAppointmentCompleted,
   shiftMonth,
   todayKey,
 } from '../planningStore';
+import { requestPlanningNotificationPermission } from '../planningReminders';
 
 const VIEW_OPTIONS = [
   { key: 'day', label: 'Jour' },
@@ -51,6 +53,8 @@ const emptyForm = (date) => ({
   endTime: '10:00',
   location: '',
   notes: '',
+  reminderEnabled: true,
+  reminderKey: '30m',
   completed: false,
 });
 
@@ -116,6 +120,11 @@ function AppointmentCard({ item, onEdit, onDelete, onToggleDone }) {
       </div>
       {item.location ? <p className="text-xs text-muted mt-2">📍 {item.location}</p> : null}
       {item.notes ? <p className="text-xs text-muted mt-1 whitespace-pre-line">📝 {item.notes}</p> : null}
+      {item.reminderEnabled ? (
+        <p className="text-xs text-muted mt-1">
+          🔔 Rappel : {REMINDER_OPTIONS.find((option) => option.key === item.reminderKey)?.label || '30 min avant'}
+        </p>
+      ) : null}
       <div className="flex flex-wrap gap-2 mt-3">
         <button
           type="button"
@@ -286,13 +295,21 @@ function Planning({ shop }) {
     setModalVisible(true);
   }
 
-  function handleSave() {
+  async function handleSave() {
     if (!String(form.title || '').trim()) return setFormError('Ajoutez un titre clair pour ce rendez-vous.');
     if (!/^\d{4}-\d{2}-\d{2}$/.test(String(form.date || ''))) return setFormError('Date invalide : utilisez le format AAAA-MM-JJ.');
     if (!/^\d{2}:\d{2}$/.test(String(form.startTime || '')) || !/^\d{2}:\d{2}$/.test(String(form.endTime || ''))) {
       return setFormError('Heures invalides : utilisez le format HH:MM.');
     }
     if (form.endTime <= form.startTime) return setFormError("L'heure de fin doit être après l'heure de début.");
+    if (form.reminderEnabled && !(await requestPlanningNotificationPermission())) {
+      showToast({
+        message:
+          "Le rendez-vous sera enregistré, mais le rappel ne pourra pas être envoyé tant que la permission des notifications n'est pas accordée.",
+        type: 'error',
+        duration: 6000,
+      });
+    }
     if (!savePlanningAppointment(form)) return storageFailed();
     reload();
     setModalVisible(false);
@@ -395,8 +412,8 @@ function Planning({ shop }) {
           </SectionCard>
 
           <p className="text-xs text-muted px-1">
-            Le planning est enregistré dans ce navigateur uniquement. Les rappels par notification ne sont disponibles que dans
-            l&apos;application KOUMI PAI.
+            Le planning est enregistré dans ce navigateur uniquement. Les rappels s&apos;affichent tant qu&apos;un onglet KOUMI PAI
+            reste ouvert sur cet appareil.
           </p>
         </div>
 
@@ -472,9 +489,32 @@ function Planning({ shop }) {
             <label className="block text-sm font-medium text-navy mb-1.5">Description / note</label>
             <textarea rows={3} className={inputClass} value={form.notes} onChange={setField('notes')} placeholder="Ajoutez une note utile pour ce rendez-vous" />
           </div>
-          <p className="text-xs text-muted rounded-xl bg-info-bg text-info-text px-3 py-2">
-            ℹ️ Pas de rappel par notification sur le site : l&apos;application KOUMI PAI est seule à pouvoir vous prévenir avant un rendez-vous.
-          </p>
+          <div className="flex items-start gap-3">
+            <div className="flex-1">
+              <p className="text-sm font-semibold text-navy">Activer rappel</p>
+              <p className="text-xs text-muted">Recevoir une notification avant le rendez-vous.</p>
+            </div>
+            <input
+              type="checkbox"
+              aria-label="Activer rappel"
+              className="mt-1 size-5 accent-emerald cursor-pointer"
+              checked={Boolean(form.reminderEnabled)}
+              onChange={(e) => setForm((prev) => ({ ...prev, reminderEnabled: e.target.checked }))}
+            />
+          </div>
+          {form.reminderEnabled ? (
+            <div className="flex flex-wrap gap-2">
+              {REMINDER_OPTIONS.map((option) => (
+                <Chip
+                  key={option.key}
+                  active={form.reminderKey === option.key}
+                  onClick={() => setForm((prev) => ({ ...prev, reminderKey: option.key }))}
+                >
+                  {option.label}
+                </Chip>
+              ))}
+            </div>
+          ) : null}
           {formError ? <p className="text-sm text-danger">{formError}</p> : null}
           <div className="flex gap-2 mt-1">
             <AppButton label="Fermer" variant="ghost" className="flex-1" onPress={() => setModalVisible(false)} />

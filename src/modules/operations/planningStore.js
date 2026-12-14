@@ -5,12 +5,26 @@
  * le navigateur (localStorage au lieu d'AsyncStorage), donc il n'est partagé
  * ni avec le téléphone, ni avec un autre ordinateur.
  *
- * **Pas de rappel** : le mobile programme une notification locale
- * (expo-notifications) avant chaque rendez-vous ; un site ne peut pas
- * réveiller l'ordinateur à l'heure dite, onglet fermé. Le champ
- * `reminderEnabled` est conservé pour garder le même format de données.
+ * Rappels : comme le mobile (notification locale avant chaque rendez-vous),
+ * avec les mêmes options. Le navigateur affiche la notification tant qu'un
+ * onglet KOUMI PAI est ouvert, même en arrière-plan (planningReminders.js).
  */
 const PLANNING_STORAGE_KEY = 'koumi_pay_planning_v1';
+export const PLANNING_CHANGED_EVENT = 'koumi:planning-changed';
+
+export const REMINDER_OPTIONS = [
+  { key: '10m', label: '10 min avant', minutes: 10 },
+  { key: '30m', label: '30 min avant', minutes: 30 },
+  { key: '1h', label: '1 heure avant', minutes: 60 },
+  { key: '1d', label: '1 jour avant', minutes: 1440 },
+];
+
+/** Horodatage local d'un rendez-vous (date AAAA-MM-JJ + heure HH:MM). */
+export function appointmentTimestamp(date, time) {
+  const [y, m, d] = String(date || '').split('-').map(Number);
+  const [hh, mm] = String(time || '00:00').split(':').map(Number);
+  return new Date(y, (m || 1) - 1, d || 1, hh || 0, mm || 0, 0, 0).getTime();
+}
 
 function pad2(value) {
   return String(value).padStart(2, '0');
@@ -62,7 +76,7 @@ function normalizeEntry(entry) {
     location: String(entry?.location || '').trim(),
     notes: String(entry?.notes || '').trim(),
     reminderEnabled: Boolean(entry?.reminderEnabled),
-    reminderKey: entry?.reminderKey || '30m',
+    reminderKey: REMINDER_OPTIONS.some((o) => o.key === entry?.reminderKey) ? entry.reminderKey : '30m',
     completed: Boolean(entry?.completed),
     notificationId: null,
     createdAt: entry?.createdAt || new Date().toISOString(),
@@ -84,6 +98,8 @@ function readEntries() {
 function writeEntries(entries) {
   try {
     window.localStorage.setItem(PLANNING_STORAGE_KEY, JSON.stringify([...entries].sort(compareEntries)));
+    // Les rappels se recalculent tout de suite dans cet onglet.
+    window.dispatchEvent(new Event(PLANNING_CHANGED_EVENT));
     return true;
   } catch {
     return false;

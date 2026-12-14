@@ -11,6 +11,12 @@
  *      remplit l'écran.
  *
  * Rien n'est enregistré ici : c'est « Créer la vente » qui enregistre (R12).
+ *
+ * `target="facturation"` (koumi-pay, 14 déc. 2026) : la même dictée remplit la
+ * facture / proforma rapide. Le micro s'ouvre dès l'ouverture, et dès que l'IA
+ * a compris au moins une ligne, le formulaire est rempli sans écran de
+ * vérification — le document n'est créé que lorsque le vendeur le valide.
+ * Sans `target`, le comportement de la vente rapide est inchangé.
  */
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { formatGnf } from '../../../utils/money';
@@ -99,7 +105,9 @@ function CarteLigne({ ligne, onChoisir }) {
   );
 }
 
-export function VoiceSaleAssistant({ visible, onClose, onApply, products }) {
+export function VoiceSaleAssistant({ visible, onClose, onApply, products, target = 'vente', documentType = 'invoice' }) {
+  const isInvoice = target === 'facturation';
+  const saisieMain = isInvoice ? 'facture' : 'vente';
   const [phase, setPhase] = useState('idle'); // idle | listening | thinking | review
   const [transcript, setTranscript] = useState('');
   const [comprehension, setComprehension] = useState(null);
@@ -110,6 +118,7 @@ export function VoiceSaleAssistant({ visible, onClose, onApply, products }) {
   const phaseRef = useRef('idle');
   const visibleRef = useRef(visible);
   visibleRef.current = visible;
+  const autoStartedRef = useRef(false);
   const canDictate = isDictationAvailable();
 
   const goPhase = (next) => {
@@ -128,6 +137,7 @@ export function VoiceSaleAssistant({ visible, onClose, onApply, products }) {
     setComprehension(null);
     setLignes([]);
     setErreur('');
+    autoStartedRef.current = false;
   }, [visible]);
 
   useEffect(() => () => dictationRef.current?.abort(), []);
@@ -137,7 +147,7 @@ export function VoiceSaleAssistant({ visible, onClose, onApply, products }) {
       const propre = (phrase || '').trim();
       if (!propre) {
         goPhase('idle');
-        setErreur('Dictez ou écrivez une phrase avant de lancer l’analyse.');
+        setErreur('Dictez ou saisissez une phrase avant de lancer l’analyse.');
         return;
       }
       setTranscript(propre);
@@ -147,6 +157,13 @@ export function VoiceSaleAssistant({ visible, onClose, onApply, products }) {
         const vu = await understandSpokenSale(propre);
         if (!visibleRef.current) return;
         const { lignes: construites } = buildLinesFromVoice(vu, products);
+        if (isInvoice && construites.length) {
+          // Dans la facturation, la dictée remplit directement le formulaire.
+          // Le document n'est créé que lorsque le vendeur le valide ensuite.
+          onApply({ lignes: construites, comprehension: vu });
+          onClose();
+          return;
+        }
         setComprehension(vu);
         setLignes(construites);
         goPhase('review');
@@ -156,11 +173,11 @@ export function VoiceSaleAssistant({ visible, onClose, onApply, products }) {
         setErreur(
           connu && e.message
             ? e.message
-            : e?.message || "Impossible d'analyser la dictée. Réessayez, ou saisissez la vente à la main."
+            : e?.message || `Impossible d'analyser la dictée. Réessayez, ou saisissez la ${saisieMain} à la main.`
         );
       }
     },
-    [products]
+    [products, isInvoice, saisieMain, onApply, onClose]
   );
 
   const basculerMicro = useCallback(() => {
@@ -195,9 +212,16 @@ export function VoiceSaleAssistant({ visible, onClose, onApply, products }) {
       dictationRef.current = session;
       goPhase('listening');
     } else {
-      setErreur("La dictée n'a pas pu démarrer. Écrivez la phrase, ou saisissez la vente à la main.");
+      setErreur(`La dictée n'a pas pu démarrer. Écrivez la phrase, ou saisissez la ${saisieMain} à la main.`);
     }
-  }, [analyser]);
+  }, [analyser, saisieMain]);
+
+  // Facturation : le micro s'ouvre de lui-même, une fois par ouverture.
+  useEffect(() => {
+    if (!visible || !isInvoice || autoStartedRef.current || !isDictationAvailable()) return;
+    autoStartedRef.current = true;
+    basculerMicro();
+  }, [visible, isInvoice, basculerMicro]);
 
   const choisir = useCallback(
     (ligneId, ficheId) => {
@@ -211,11 +235,18 @@ export function VoiceSaleAssistant({ visible, onClose, onApply, products }) {
   const bloquant = lignes.some((l) => l.voice.etat === ETAT.MANQUANT);
   const totalEstime = lignes.reduce((s, l) => s + Number(l.qty || 0) * Number(l.unitPrice || 0), 0);
   const sousTitre = {
-    idle: 'Dites ou écrivez votre vente',
-    listening: 'À l’écoute…',
+    idle: isInvoice ? 'Parlez pour remplir le document' : 'Dites ou écrivez votre vente',
+    listening: isInvoice ? 'Dictez les lignes du document' : 'À l’écoute…',
     thinking: "L'IA comprend la demande",
     review: "L'IA a cherché : stock, puis services",
   }[phase];
+  // Facturation : une « vente » dictée devient le document en cours de saisie.
+  const documentLabel =
+    isInvoice && comprehension?.document === 'vente'
+      ? documentType === 'proforma'
+        ? 'Proforma'
+        : 'Facture'
+      : DOCUMENT_LABELS[comprehension?.document] || (isInvoice ? 'Facture' : 'Vente');
 
   return (
     <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/40" onClick={onClose}>
@@ -225,7 +256,7 @@ export function VoiceSaleAssistant({ visible, onClose, onApply, products }) {
       >
         <div className="px-5 pt-4 pb-3 flex items-start justify-between gap-3">
           <div>
-            <h2 className="text-xl font-bold text-white">🎙️ Dicter la vente</h2>
+            <h2 className="text-xl font-bold text-white">{isInvoice ? '🎙️ Nouvelle facture/proforma' : '🎙️ Dicter la vente'}</h2>
             <p className="text-xs text-[#94A3B8]">{sousTitre}</p>
           </div>
           <button type="button" onClick={onClose} className="text-white/70 hover:text-white cursor-pointer" aria-label="Fermer">
@@ -276,7 +307,11 @@ export function VoiceSaleAssistant({ visible, onClose, onApply, products }) {
                         if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) analyser(transcript);
                       }}
                       rows={3}
-                      placeholder="Ex. une Elif à 150 000, une pose perruque à 150 000 et un bonnet à 20 000"
+                      placeholder={
+                        isInvoice
+                          ? 'Ex. Facture pour Mme Camara, 2 cahiers à 25 000 GNF'
+                          : 'Ex. une Elif à 150 000, une pose perruque à 150 000 et un bonnet à 20 000'
+                      }
                       className="w-full text-sm text-navy outline-none resize-none"
                     />
                     <button
@@ -312,7 +347,7 @@ export function VoiceSaleAssistant({ visible, onClose, onApply, products }) {
               </div>
               <div className="flex flex-wrap gap-1.5">
                 <span className="text-xs font-semibold px-2.5 py-1 rounded-full bg-navy text-white">
-                  Document : {DOCUMENT_LABELS[comprehension?.document] || 'Vente'}
+                  Document : {documentLabel}
                 </span>
                 {(comprehension?.ignore || []).map((mot, i) => (
                   <span key={i} className="text-xs px-2.5 py-1 rounded-full bg-light-gray text-muted line-through">
@@ -353,7 +388,7 @@ export function VoiceSaleAssistant({ visible, onClose, onApply, products }) {
               }}
               className="w-full py-3 rounded-xl bg-emerald text-white font-semibold cursor-pointer hover:bg-emerald/90"
             >
-              ⬇ Remplir l’écran de vente
+              ⬇ Remplir l’écran de {isInvoice ? 'facturation' : 'vente'}
             </button>
             <button
               type="button"

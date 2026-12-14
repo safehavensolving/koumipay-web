@@ -8,11 +8,16 @@
  * n'est exigée. La publication se fait ensuite depuis la fiche produit.
  *
  * `?code=…` pré-remplit le code-barres (code inconnu lu à l'inventaire rapide).
+ *
+ * Code-barres de chaque ligne : saisie, douchette (elle tape dans le champ),
+ * ou bouton « Scanner » → caméra « Scanner le code-barres », qui se referme
+ * d'elle-même après une lecture et remplit la ligne (comme le mobile).
  */
 import { useCallback, useEffect, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { AppButton, AppModal } from '../../components/ui';
 import { PageHeader } from '../../components/layout/ModulePage';
+import { CodeScannerModal } from '../../components/scanner/CodeScannerModal';
 import { AmountInput, Field, FormSection, INPUT } from '../../components/boutique/productForm/FormParts';
 import { ApiError, extractPagedResults } from '../../api/client';
 import { createProduct, listProductCategories } from '../../api/partnerDomain';
@@ -100,6 +105,8 @@ export function StockProductCreatePage({ shop }) {
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
   const [quickCategory, setQuickCategory] = useState(false);
+  // Ligne dont le code-barres est en cours de scan à la caméra (null = fermé).
+  const [scannerLineKey, setScannerLineKey] = useState(null);
 
   const loadCategories = useCallback(async () => {
     setLoadingMeta(true);
@@ -362,16 +369,25 @@ export function StockProductCreatePage({ shop }) {
             )}
 
             {stockable ? (
-              <Field label="Code-barres" helper="Optionnel — saisie manuelle ou douchette (cliquez dans le champ puis scannez)">
-                <input
-                  value={line.barcode}
-                  onChange={(e) => setLineValue(line.key, 'barcode', e.target.value)}
-                  // La douchette termine par Entrée : on ne laisse rien se déclencher.
-                  onKeyDown={(e) => e.key === 'Enter' && e.preventDefault()}
-                  placeholder="Ex. 44555535463"
-                  autoCapitalize="none"
-                  className={INPUT}
-                />
+              <Field label="Code-barres" helper="Optionnel — saisie manuelle, douchette ou scan rapide">
+                <div className="flex gap-2">
+                  <input
+                    value={line.barcode}
+                    onChange={(e) => setLineValue(line.key, 'barcode', e.target.value)}
+                    // La douchette termine par Entrée : on ne laisse rien se déclencher.
+                    onKeyDown={(e) => e.key === 'Enter' && e.preventDefault()}
+                    placeholder="Ex. 44555535463"
+                    autoCapitalize="none"
+                    className={`${INPUT} flex-1 min-w-0`}
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setScannerLineKey(line.key)}
+                    className="flex-shrink-0 flex items-center gap-1.5 rounded-xl bg-emerald text-white px-3 text-sm font-semibold cursor-pointer hover:opacity-90"
+                  >
+                    <span aria-hidden>▥</span> Scanner
+                  </button>
+                </div>
               </Field>
             ) : null}
           </section>
@@ -389,6 +405,18 @@ export function StockProductCreatePage({ shop }) {
 
         <AppButton label={saving ? 'Enregistrement…' : 'Enregistrer'} size="lg" loading={saving} onPress={onSave} />
       </div>
+
+      <CodeScannerModal
+        visible={scannerLineKey != null}
+        title="Scanner le code-barres"
+        hint="Placez le code-barres dans le cadre."
+        onScanned={(code) => {
+          // Une lecture suffit : la ligne est remplie et le scanner se referme.
+          if (scannerLineKey != null) setLineValue(scannerLineKey, 'barcode', code);
+          setScannerLineKey(null);
+        }}
+        onClose={() => setScannerLineKey(null)}
+      />
 
       <QuickCategoryModal
         visible={quickCategory}

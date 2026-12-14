@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { AppShell } from '../components/layout/AppShell';
 import { AppCard } from '../components/ui';
@@ -10,6 +10,7 @@ import { RecentSalesList } from '../components/seller/dashboard/RecentSalesList'
 import { RecentExpensesList } from '../components/seller/dashboard/RecentExpensesList';
 import { NotificationBell } from '../components/seller/dashboard/NotificationBell';
 import { useSellerDashboardData } from '../hooks/useSellerDashboardData';
+import { addPushReceivedListener } from '../utils/pushNotifications';
 import { useAuth } from '../contexts/AuthContext';
 import { useShop } from '../contexts/ShopContext';
 import { normalizeSector } from '../utils/sector';
@@ -23,8 +24,10 @@ export function HomePage() {
   const navigate = useNavigate();
   const { activeShopId, activeShop } = useShop();
   // Même tableau de bord que le mobile : celui de l'entreprise active.
-  const { loading, error, kpis, analytics, recentSales, recentExpenses, stockAlerts, notifications } =
+  const { loading, error, kpis, analytics, recentSales, recentExpenses, stockAlerts, notifications, load: reloadDashboard } =
     useSellerDashboardData(activeShopId);
+  // Push reçu onglet ouvert : la cloche se met à jour (koumi-pay addPushReceivedListener).
+  useEffect(() => addPushReceivedListener(() => reloadDashboard(true)), [reloadDashboard]);
   const [scanChoice, setScanChoice] = useState(false);
   const [amountsVisible, setAmountsVisible] = useState(false);
   const [pinModalVisible, setPinModalVisible] = useState(false);

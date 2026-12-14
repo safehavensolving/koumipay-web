@@ -10,3 +10,15 @@
   # Sinon, rediriger vers l'application SPA.
   RewriteRule ^ index.html [L]
 </IfModule>
+
+# Manifeste de l'application web (installation, notifications push iOS).
+<IfModule mod_mime.c>
+  AddType application/manifest+json .webmanifest
+</IfModule>
+
+# Service worker des notifications : toujours relu, pour que ses mises à jour s'appliquent.
+<IfModule mod_headers.c>
+  <Files "push-sw.js">
+    Header set Cache-Control "no-cache"
+  </Files>
+</IfModule>

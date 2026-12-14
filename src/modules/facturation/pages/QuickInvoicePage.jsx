@@ -5,6 +5,13 @@
  * catalogue et porter des dates de séjour (bornes incluses) ; la quantité
  * devient le nombre de nuits et le serveur réserve la chambre. Un chevauchement
  * revient en 409 `room_conflict` → « Modifier les dates » / « Choisir une autre chambre ».
+ *
+ * Dictée IA (koumi-pay, 14 déc. 2026) : « Dicter la facture avec l’IA » ouvre
+ * l'assistant vocal de la vente rapide en mode `facturation`. Les lignes
+ * comprises s'AJOUTENT à celles déjà saisies ; type de document, client,
+ * remise, TVA et moyen de paiement sont repris quand la phrase les donne.
+ * Une ligne dictée à compléter affiche ses raisons sous la désignation ; la
+ * modifier efface l'avertissement.
  */
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
@@ -24,6 +31,9 @@ import { FieldLabel, INPUT_CLASS, Section } from '../components/common';
 import { CustomerCreateModal } from '../components/CustomerCreateModal';
 import { RoomPickerModal, StayPeriodModal } from '../components/hotel';
 import { formatStay } from '../lib/stay';
+import { getVoiceSaleStatus, listAllInventoryProducts } from '../../caisse/api';
+import { VoiceSaleAssistant } from '../../caisse/components/VoiceSaleAssistant';
+import { ETAT } from '../../caisse/voiceSale';
 
 const DOC_TYPES = [
   { key: 'invoice', label: 'Facture', icon: '📄' },
@@ -70,6 +80,45 @@ function QuickInvoice({ shop }) {
   const [saving, setSaving] = useState(false);
   const [customerModalVisible, setCustomerModalVisible] = useState(false);
   const [alert, setAlert] = useState(null); // { title, message, actions? }
+  const [voiceAvailable, setVoiceAvailable] = useState(false);
+  const [voiceChecked, setVoiceChecked] = useState(false);
+  const [voiceVisible, setVoiceVisible] = useState(false);
+  const [voiceProducts, setVoiceProducts] = useState([]);
+
+  // Pas de bouton qui échouerait à tous les coups : on demande d'abord au
+  // serveur si l'assistant IA est disponible aujourd'hui.
+  useEffect(() => {
+    let cancelled = false;
+    getVoiceSaleStatus()
+      .then((status) => {
+        if (!cancelled) setVoiceAvailable(Boolean(status?.available));
+      })
+      .catch(() => {
+        if (!cancelled) setVoiceAvailable(false);
+      })
+      .finally(() => {
+        if (!cancelled) setVoiceChecked(true);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  // Le catalogue sert à retrouver chaque produit dicté (stock, puis services).
+  useEffect(() => {
+    if (!voiceAvailable) return undefined;
+    let cancelled = false;
+    listAllInventoryProducts(shop?.id ? { shop_id: shop.id } : {})
+      .then((products) => {
+        if (!cancelled) setVoiceProducts(products);
+      })
+      .catch(() => {
+        if (!cancelled) setVoiceProducts([]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [voiceAvailable, shop?.id]);
 
   // ── Hôtel : chambres du catalogue + dates de séjour ──
   const hotelMode =
@@ -151,10 +200,54 @@ function QuickInvoice({ shop }) {
   }, [customerName]);
 
   function updateLine(idx, field, value) {
-    setLines((prev) => prev.map((l, i) => (i === idx ? { ...l, [field]: value } : l)));
+    // Une ligne retouchée par le vendeur n'a plus à porter l'avis de la dictée.
+    setLines((prev) => prev.map((l, i) => (i === idx ? { ...l, [field]: value, voice: null } : l)));
   }
 
   const subtotal = lines.reduce((sum, l) => sum + (parseFloat(l.quantity) || 0) * (parseFloat(l.unit_price) || 0), 0);
+
+  function handleVoiceApply({ lignes: dictated, comprehension }) {
+    if (!dictated?.length) return;
+    const newLines = dictated.map((line) => ({
+      ...BLANK_LINE,
+      description: line.label || line.voice?.produitDit || '',
+      quantity: line.qty || '',
+      unit_price: line.unitPrice || '',
+      productId: line.productId || null,
+      productName: line.productId ? line.label : '',
+      voice: line.voice,
+    }));
+    // Une dictée ajoutée ne doit pas effacer les lignes déjà saisies.
+    setLines((previous) => [
+      ...previous.filter((line) => line.description.trim() || line.unit_price || line.productId),
+      ...newLines,
+    ]);
+
+    if (comprehension?.document === 'devis') setDocType('proforma');
+    else if (comprehension?.document === 'facture') setDocType('invoice');
+    if (comprehension?.client) {
+      setCustomerName(comprehension.client);
+      setSelectedCustomer(null);
+      setCustomerPhone('');
+    }
+    const remise = comprehension?.remise;
+    if (remise?.type === 'montant') setDiscount(String(Math.round(remise.valeur)));
+    else if (remise?.type === 'pourcent') {
+      const dictatedSubtotal = dictated.reduce(
+        (sum, line) => sum + (Number(line.qty) || 0) * (Number(line.unitPrice) || 0),
+        0
+      );
+      setDiscount(String(Math.round(((subtotal + dictatedSubtotal) * remise.valeur) / 100)));
+    }
+    if (comprehension?.tva != null) setTaxRate(String(comprehension.tva));
+    const payment = String(comprehension?.paiement || '')
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .toLowerCase();
+    if (/espece|cash|liquide/.test(payment)) setPaymentMethod('cash');
+    else if (/money|momo|orange|mtn|wave|electronique|mobile/.test(payment)) setPaymentMethod('mobile_money');
+    else if (/virement|banque|bank/.test(payment)) setPaymentMethod('bank_transfer');
+  }
   const discountGnf = parseFloat(discount) || 0;
   const afterDiscount = Math.max(0, subtotal - discountGnf);
   const taxAmt = (afterDiscount * (parseFloat(taxRate) || 0)) / 100;
@@ -417,6 +510,30 @@ function QuickInvoice({ shop }) {
             </div>
           </Section>
 
+          {voiceAvailable ? (
+            <button
+              type="button"
+              onClick={() => setVoiceVisible(true)}
+              className="flex items-center gap-3 rounded-2xl bg-navy px-4 py-3.5 text-left text-white cursor-pointer hover:bg-navy/90"
+            >
+              <span className="text-xl" aria-hidden>
+                🎤
+              </span>
+              <span className="flex-1 min-w-0">
+                <span className="block text-sm font-semibold">Dicter la facture avec l’IA</span>
+                <span className="block text-xs text-[#CBD5E1]">Parlez : les lignes se remplissent automatiquement</span>
+              </span>
+              <span aria-hidden>›</span>
+            </button>
+          ) : voiceChecked ? (
+            <div className="flex items-center gap-3 rounded-2xl bg-[#E2E8F0] px-4 py-3.5">
+              <span aria-hidden>✨</span>
+              <p className="flex-1 text-xs text-muted">
+                Assistant IA momentanément indisponible. Saisissez les lignes ci-dessous.
+              </p>
+            </div>
+          ) : null}
+
           <Section title="Lignes">
             <div className="flex flex-col gap-3">
               {lines.map((line, idx) => (
@@ -479,6 +596,9 @@ function QuickInvoice({ shop }) {
                     value={line.description}
                     onChange={(e) => updateLine(idx, 'description', e.target.value)}
                   />
+                  {line.voice?.etat !== ETAT.OK && line.voice?.raisons?.length ? (
+                    <p className="text-[11px] font-medium text-[#B45309] mt-1.5">{line.voice.raisons.join(' · ')}</p>
+                  ) : null}
                   <div className="grid grid-cols-3 gap-2 mt-2">
                     <div>
                       <p className="text-xs text-muted mb-1">{line.productId ? 'Nuits' : 'Quantité'}</p>
@@ -615,6 +735,15 @@ function QuickInvoice({ shop }) {
           <AppButton label={saving ? 'Enregistrement…' : '✓ Créer le document'} onPress={handleSubmit} loading={saving} className="w-full" />
         </div>
       </div>
+
+      <VoiceSaleAssistant
+        visible={voiceVisible}
+        onClose={() => setVoiceVisible(false)}
+        onApply={handleVoiceApply}
+        products={voiceProducts}
+        target="facturation"
+        documentType={docType}
+      />
 
       <CustomerCreateModal
         visible={customerModalVisible}

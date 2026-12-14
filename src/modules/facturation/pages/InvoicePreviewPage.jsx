@@ -5,11 +5,14 @@
  * (`GET /invoices/<id>/pdf/meta/` puis `…/pdf/download/?rev=<document_updated_at>`)
  * est affiché tel quel par le visualiseur du navigateur dans un <iframe>, avec
  * téléchargement, impression et ouverture dans un nouvel onglet. Un reçu
- * thermique montre son aperçu PNG serveur (`…/receipt/preview-image/`).
+ * thermique montre son aperçu PNG serveur (`…/receipt/preview-image/`) et
+ * s'imprime en Bluetooth (ESC/POS) quand l'imprimante Caisse est connectée.
  */
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { useParams } from 'react-router-dom';
-import { AppButton, AppToast, useToast } from '../../../components/ui';
+import { useNavigate, useParams } from 'react-router-dom';
+import { AppButton, AppModal, AppToast, useToast } from '../../../components/ui';
+import { usePrinter } from '../../printer/PrinterContext';
+import { loadPrinterPrefs, printInvoiceDoc } from '../../printer/thermalPrinter';
 import { ModulePage, PageHeader, Spinner } from '../../../components/layout/ModulePage';
 import { getInvoice } from '../api';
 import { documentTypeLabel } from '../lib/documents';
@@ -22,6 +25,10 @@ function InvoicePreview({ invoiceId }) {
   const [loadState, setLoadState] = useState('loading');
   const [errorMsg, setErrorMsg] = useState('');
   const urlRef = useRef('');
+  const navigate = useNavigate();
+  const { isReady: printerReady, print: printerPrint } = usePrinter();
+  const [printerDialog, setPrinterDialog] = useState(false);
+  const [printing, setPrinting] = useState(false);
 
   const load = useCallback(async () => {
     setLoadState('loading');
@@ -55,6 +62,28 @@ function InvoicePreview({ invoiceId }) {
   const isReceipt = doc?.document_type === 'receipt';
   const fileName = safeFileName(doc?.number || invoiceId, render?.ext || 'pdf');
 
+  const printWithBrowser = () => printBlob(render.blob, { kind: render.kind, paperWidth: receiptPaperWidth() });
+
+  // koumi-pay InvoicePreviewScreen.handlePrint : reçu → imprimante thermique.
+  const handlePrint = async () => {
+    if (!isReceipt) {
+      printWithBrowser();
+      return;
+    }
+    if (!printerReady) {
+      setPrinterDialog(true);
+      return;
+    }
+    setPrinting(true);
+    try {
+      const prefs = loadPrinterPrefs(doc?.shop_id);
+      const result = await printInvoiceDoc(doc, { print: printerPrint, paperWidth: prefs.paperWidth, charset: prefs.charset });
+      if (!result?.ok) showToast({ message: result?.error || "Erreur lors de l'envoi à l'imprimante.", type: 'error' });
+    } finally {
+      setPrinting(false);
+    }
+  };
+
   const actions =
     loadState === 'ready' && render ? (
       <>
@@ -67,11 +96,7 @@ function InvoicePreview({ invoiceId }) {
             showToast({ message: 'Document téléchargé.', type: 'success' });
           }}
         />
-        <AppButton
-          label="Imprimer"
-          size="sm"
-          onPress={() => printBlob(render.blob, { kind: render.kind, paperWidth: receiptPaperWidth() })}
-        />
+        <AppButton label={printing ? 'Impression…' : 'Imprimer'} size="sm" disabled={printing} onPress={handlePrint} />
         <a
           href={render.url}
           target="_blank"
@@ -127,6 +152,24 @@ function InvoicePreview({ invoiceId }) {
           </p>
         </div>
       ) : null}
+      <AppModal visible={printerDialog} onClose={() => setPrinterDialog(false)} title="Imprimante thermique requise">
+        <p className="text-sm text-muted whitespace-pre-line">
+          {'Ce reçu est conçu pour une imprimante thermique 58mm/80mm.\n\nConnectez votre imprimante dans les Paramètres.'}
+        </p>
+        <div className="flex flex-wrap gap-2 mt-5">
+          <AppButton label="Annuler" variant="ghost" className="flex-1" onPress={() => setPrinterDialog(false)} />
+          <AppButton label="Paramètres" className="flex-1" onPress={() => navigate('/account/imprimantes')} />
+          <AppButton
+            label="Imprimer via le navigateur"
+            variant="secondary"
+            className="w-full"
+            onPress={() => {
+              setPrinterDialog(false);
+              printWithBrowser();
+            }}
+          />
+        </div>
+      </AppModal>
       <AppToast {...toast} />
     </>
   );

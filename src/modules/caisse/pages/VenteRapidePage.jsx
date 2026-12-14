@@ -6,11 +6,12 @@
  * est omis pour une vente normale (le serveur solde son propre total) ;
  * acompte saisi pour une vente à crédit ; rien pour un proforma.
  *
- * Web : pas d'impression Bluetooth ni de bon de cuisine automatique. Après la
- * vente, « Voir / imprimer le reçu » ouvre l'aperçu rendu par le serveur.
+ * Impression thermique Bluetooth comme sur le mobile (Web Bluetooth) : reçu
+ * imprimé automatiquement si activé dans Paramètres › Imprimantes, bon de
+ * cuisine pour un restaurant. « Voir / imprimer le reçu » ouvre l'aperçu serveur.
  *
  * Paramètres d'URL (équivalents des paramètres de navigation mobile) :
- * `?openScanner=1` ouvre le sélecteur, `?reserveRoom=1` ajoute une chambre
+ * `?openScanner=1` ouvre le sélecteur caméra allumée, `?reserveRoom=1` ajoute une chambre
  * à choisir, `?reserveProductId=<id>` ajoute cette chambre et ouvre le séjour.
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -41,6 +42,15 @@ import { StayPeriodPicker } from '../components/StayPeriodPicker';
 import { StockPickerModal } from '../components/StockPickerModal';
 import { VoiceSaleAssistant } from '../components/VoiceSaleAssistant';
 import { ETAT } from '../voiceSale';
+import { usePrinter } from '../../printer/PrinterContext';
+import {
+  buildKitchenRequest,
+  decodeEscposBase64,
+  loadPrinterPrefs,
+  triggerAutoKitchenPrint,
+  triggerAutoReceiptPrint,
+} from '../../printer/thermalPrinter';
+import { isRestaurantSector } from '../../restaurant/utils';
 
 function ChipGroup({ items, value, onChange, size = 'md' }) {
   return (
@@ -121,6 +131,11 @@ function VenteRapide({ shop }) {
   const { sellerProfile } = useAuth();
   const activeShopId = shop.id;
   const hotelMode = isHotelSector(shop?.sector) || isHotelSector(sellerProfile?.activity_sector);
+  // Impression thermique Bluetooth (koumi-pay PrinterContext) : reçu sur la
+  // caisse, bon de cuisine sur l'imprimante Cuisine d'un restaurant.
+  const kitchenEnabled = isRestaurantSector(shop);
+  const { isReady, print, ensureConnected, printers } = usePrinter();
+  const printedSaleIds = useRef(new Set());
 
   const [products, setProducts] = useState([]);
   const [loadingProducts, setLoadingProducts] = useState(true);
@@ -145,6 +160,7 @@ function VenteRapide({ shop }) {
   const [voiceVisible, setVoiceVisible] = useState(false);
   const [stockPickerVisible, setStockPickerVisible] = useState(false);
   const [stockPickerTab, setStockPickerTab] = useState('stock');
+  const [pickerAutoScan, setPickerAutoScan] = useState(false);
   const [servicePickerLineId, setServicePickerLineId] = useState(null);
   const [stayPickerLineId, setStayPickerLineId] = useState(null);
   // { title, message } — équivalent de showAlert
@@ -156,7 +172,8 @@ function VenteRapide({ shop }) {
   const [previewError, setPreviewError] = useState('');
   const reserveConsumed = useRef(false);
 
-  function openStockPicker(tab = 'stock') {
+  function openStockPicker(tab = 'stock', { scan = false } = {}) {
+    setPickerAutoScan(scan);
     setStockPickerTab(tab);
     setStockPickerVisible(true);
   }
@@ -208,7 +225,7 @@ function VenteRapide({ shop }) {
     if (!openScanner && !reserveRoom && !reserveProductId) return;
     if (reserveProductId && loadingProducts) return; // attendre le catalogue
     reserveConsumed.current = true;
-    if (openScanner) openStockPicker('stock');
+    if (openScanner) openStockPicker('stock', { scan: true });
     if (reserveProductId || reserveRoom) {
       const room = reserveProductId ? products.find((p) => String(p.id) === String(reserveProductId)) : null;
       const line = createBlankLine('service');
@@ -493,6 +510,26 @@ function VenteRapide({ shop }) {
     setObservations('');
   }
 
+  // Reconnexion silencieuse des imprimantes dès l'ouverture de l'écran, comme
+  // sur le mobile (au focus), pour que le ticket parte sans attente.
+  useEffect(() => {
+    const prefs = loadPrinterPrefs(activeShopId);
+    if (prefs.autoPrint) ensureConnected('caisse').catch(() => {});
+    if (kitchenEnabled && prefs.cuisine.autoPrint && prefs.cuisine.categories.length) {
+      ensureConnected('cuisine').catch(() => {});
+    }
+  }, [activeShopId, kitchenEnabled, ensureConnected]);
+
+  // Erreur d'impression : affichée dans la fenêtre « Succès » de la vente si
+  // elle est encore ouverte, sinon en alerte.
+  function reportPrintError(saleId, message) {
+    setSuccess((prev) => {
+      if (prev?.sale?.id === saleId) return { ...prev, printErrors: [...(prev.printErrors || []), message] };
+      setAlert({ title: 'Impression', message: `Vente enregistrée. ${message}` });
+      return prev;
+    });
+  }
+
   async function onSave() {
     if (!activeShopId) {
       setAlert({ title: 'Boutique manquante', message: 'Sélectionnez une boutique active avant de créer une vente.' });
@@ -533,15 +570,36 @@ function VenteRapide({ shop }) {
       if (effectiveDocKind === 'invoice') {
         templateFields = await loadInvoiceTemplateFields(activeShopId, observations.trim());
       }
+      // Préférences lues à chaque vente : un changement dans Paramètres ›
+      // Imprimantes s'applique tout de suite.
+      const printerPrefs = loadPrinterPrefs(activeShopId);
       const documentBody = effectiveDocKind
         ? {
             document_type: effectiveDocKind,
             ...(effectiveDocKind === 'invoice' ? { observations: observations.trim(), ...templateFields } : {}),
-            // Reçu : largeur de l'aperçu web (80 mm). Pas d'octets ESC/POS
-            // demandés : le web n'imprime pas en Bluetooth.
-            ...(effectiveDocKind === 'receipt' ? { paper_width: '80' } : {}),
+            // Reçu : le serveur renvoie les octets ESC/POS dans la réponse →
+            // impression immédiate, sans téléchargement séparé.
+            ...(effectiveDocKind === 'receipt'
+              ? {
+                  include_escpos: true,
+                  paper_width: printerPrefs.paperWidth.replace('mm', ''),
+                  charset: printerPrefs.charset,
+                }
+              : {}),
           }
         : null;
+
+      // Bon de cuisine dans la même requête : seulement si une imprimante
+      // Cuisine est affectée et qu'une catégorie est cochée. Une proforma
+      // n'est pas une commande : rien ne part en cuisine.
+      const kitchenBody =
+        kitchenEnabled && saleType !== 'proforma' && printers.cuisine.savedDevice
+          ? buildKitchenRequest({
+              categories: printerPrefs.cuisine.categories,
+              paperWidth: printerPrefs.cuisine.paperWidth,
+              charset: printerPrefs.charset,
+            })
+          : null;
 
       const createRes = await createSale({
         shop_id: activeShopId,
@@ -552,9 +610,53 @@ function VenteRapide({ shop }) {
         items,
         ...(payment ? { payment } : {}),
         ...(documentBody ? { document: documentBody } : {}),
+        ...(kitchenBody ? { kitchen: kitchenBody } : {}),
       });
       const newSale = createRes?.data ?? createRes;
-      setSuccess({ sale: newSale, doc: documentBody ? newSale.document || null : null, docError: newSale.document_error || '' });
+      const createdDoc = documentBody ? newSale.document || null : null;
+      setSuccess({ sale: newSale, doc: createdDoc, docError: newSale.document_error || '' });
+
+      // ── Impression automatique du reçu thermique (sans attendre) ──────────
+      if (effectiveDocKind === 'receipt' && newSale?.id && !printedSaleIds.current.has(newSale.id)) {
+        const saleId = newSale.id;
+        triggerAutoReceiptPrint(newSale, createdDoc, {
+          docKind: effectiveDocKind,
+          autoPrint: printerPrefs.autoPrint,
+          isReady,
+          print,
+          ensureConnected,
+          paperWidth: printerPrefs.paperWidth,
+          charset: printerPrefs.charset,
+        })
+          .then((result) => {
+            if (result?.ok) printedSaleIds.current.add(saleId);
+            else if (result?.error) {
+              reportPrintError(saleId, `Le reçu n'a pas pu être envoyé à l'imprimante : ${result.error}`);
+            }
+          })
+          .catch(() => {});
+      }
+
+      // ── Impression automatique du bon de cuisine (en parallèle) ──────────
+      if (kitchenBody && newSale?.id) {
+        triggerAutoKitchenPrint({
+          autoPrint: printerPrefs.cuisine.autoPrint,
+          isReady: printers.cuisine.isReady,
+          print: (bytes) => print(bytes, 'cuisine'),
+          ensureConnected: () => ensureConnected('cuisine'),
+          saleId: newSale.id,
+          categories: printerPrefs.cuisine.categories,
+          paperWidth: printerPrefs.cuisine.paperWidth,
+          charset: printerPrefs.charset,
+          bytes: decodeEscposBase64(newSale.kitchen_ticket?.escpos_b64),
+        })
+          .then((result) => {
+            if (result?.error) {
+              reportPrintError(newSale.id, `Le bon de cuisine n'a pas pu être envoyé : ${result.error}`);
+            }
+          })
+          .catch(() => {});
+      }
     } catch (e) {
       if (e instanceof ApiError && e.firstCode === 'room_conflict') {
         const details = e.errors?.[0]?.details || {};
@@ -981,6 +1083,7 @@ function VenteRapide({ shop }) {
       <StockPickerModal
         visible={stockPickerVisible}
         initialTab={stockPickerTab}
+        autoOpenScanner={pickerAutoScan}
         products={products}
         loadingProducts={loadingProducts}
         catalogProgress={catalogProgress}
@@ -1073,6 +1176,9 @@ function VenteRapide({ shop }) {
           )}
         </p>
         {success?.docError ? <p className="text-xs text-danger mt-2">Document non créé : {success.docError}</p> : null}
+        {(success?.printErrors || []).map((m) => (
+          <p key={m} className="text-xs text-danger mt-2">🖨️ {m}</p>
+        ))}
         {previewError ? <p className="text-xs text-danger mt-2">{previewError}</p> : null}
         <div className="flex flex-col gap-2 mt-5">
           {success?.doc?.id ? (

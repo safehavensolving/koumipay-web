@@ -4,8 +4,9 @@
  * envoi du lien par SMS, aperçu / téléchargement / impression du rendu serveur,
  * période de séjour des chambres (hôtel).
  *
- * Impression thermique Bluetooth impossible sur le web : un reçu s'imprime
- * depuis son aperçu PNG serveur via le dialogue du navigateur.
+ * Reçu : impression thermique Bluetooth (ESC/POS du serveur) quand
+ * l'imprimante Caisse est connectée, comme sur le mobile ; sinon renvoi vers
+ * Paramètres › Imprimantes, ou impression de l'aperçu PNG par le navigateur.
  */
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
@@ -13,6 +14,8 @@ import { AppButton, AppModal, AppToast, ConfirmModal, useToast } from '../../../
 import { CenterMessage, ModulePage, PageHeader, Spinner } from '../../../components/layout/ModulePage';
 import { copyToClipboard } from '../../../utils/shareLinks';
 import { formatGnf } from '../../../utils/money';
+import { usePrinter } from '../../printer/PrinterContext';
+import { loadPrinterPrefs, printInvoiceDoc } from '../../printer/thermalPrinter';
 import { isValidGuineaE164, normalizeGuineaPhone } from '../../../utils/phone';
 import {
   cancelInvoice,
@@ -106,6 +109,7 @@ function InvoiceDetail({ invoiceId }) {
   const [payMethod, setPayMethod] = useState('cash');
   const [confirm, setConfirm] = useState(null); // 'cancel' | 'convert'
   const [dialog, setDialog] = useState(null); // { title, message, actions }
+  const { isReady: printerReady, print: printerPrint } = usePrinter();
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -164,7 +168,8 @@ function InvoiceDetail({ invoiceId }) {
           setDialog({
             title: 'Solde SMS insuffisant',
             message:
-              "Votre solde SMS est à 0. Rechargez vos SMS pour envoyer ce lien de facture (recharge disponible dans l'application KOUMI PAI).",
+              'Votre solde SMS est à 0. Rechargez vos SMS pour envoyer ce lien de facture.',
+            actions: [{ label: 'Recharger', onPress: () => navigate('/sms/recharge') }],
           });
           return;
         }
@@ -197,7 +202,37 @@ function InvoiceDetail({ invoiceId }) {
       if (res === 'downloaded') showToast({ message: 'Document téléchargé.', type: 'success' });
     });
 
-  const onPrint = () => withRender(({ blob, kind }) => printBlob(blob, { kind, paperWidth: receiptPaperWidth() }));
+  const printWithBrowser = () => withRender(({ blob, kind }) => printBlob(blob, { kind, paperWidth: receiptPaperWidth() }));
+
+  // Reçu → ESC/POS via Bluetooth, jamais le dialogue du navigateur quand
+  // l'imprimante thermique est là (koumi-pay InvoiceDetailScreen.onPrint).
+  const onPrint = async () => {
+    if (!doc || processing) return;
+    if (!isReceipt) {
+      printWithBrowser();
+      return;
+    }
+    if (printerReady) {
+      setProcessing(true);
+      try {
+        const prefs = loadPrinterPrefs(doc.shop_id);
+        const result = await printInvoiceDoc(doc, { print: printerPrint, paperWidth: prefs.paperWidth, charset: prefs.charset });
+        if (!result?.ok) showToast({ message: result?.error || "Erreur lors de l'envoi à l'imprimante.", type: 'error' });
+      } finally {
+        setProcessing(false);
+      }
+      return;
+    }
+    setDialog({
+      title: 'Imprimante thermique requise',
+      message:
+        'Ce reçu est conçu pour une imprimante thermique 58mm/80mm.\n\nConnectez votre imprimante dans les Paramètres pour imprimer correctement.',
+      actions: [
+        { label: 'Paramètres', onPress: () => navigate('/account/imprimantes') },
+        { label: 'Imprimer via le navigateur', onPress: printWithBrowser },
+      ],
+    });
+  };
 
   const onShareText = async () => {
     const text = buildReceiptText(doc, {
@@ -527,9 +562,10 @@ function InvoiceDetail({ invoiceId }) {
               {doc.public_url ? <ActionButton icon="🔗" label="Copier le lien" onPress={onCopyPublicLink} /> : null}
               {canCancel ? <ActionButton icon="🚫" label="Annuler" onPress={() => setConfirm('cancel')} disabled={processing} /> : null}
             </div>
-            {isReceipt ? (
+            {isReceipt && !printerReady ? (
               <p className="text-xs text-muted mt-3">
-                L'impression thermique Bluetooth se fait depuis l'application KOUMI PAI ; ici, le reçu s'imprime via le dialogue du navigateur.
+                Aucune imprimante thermique connectée.{' '}
+                <Link to="/account/imprimantes" className="text-emerald font-medium hover:underline">Connecter une imprimante</Link>
               </p>
             ) : null}
           </Section>
@@ -556,7 +592,7 @@ function InvoiceDetail({ invoiceId }) {
         onClose={() => setConfirm(null)}
       />
       <AppModal visible={Boolean(dialog)} onClose={() => setDialog(null)} title={dialog?.title}>
-        <p className="text-sm text-muted">{dialog?.message}</p>
+        <p className="text-sm text-muted whitespace-pre-line">{dialog?.message}</p>
         <div className="flex gap-2 mt-5">
           <AppButton label="Fermer" variant="ghost" className="flex-1" onPress={() => setDialog(null)} />
           {(dialog?.actions || []).map((a) => (
