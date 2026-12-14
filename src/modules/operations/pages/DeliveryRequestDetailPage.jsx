@@ -15,7 +15,7 @@
  */
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useParams } from 'react-router-dom';
-import { getWsBaseUrl } from '../../../api/client';
+import { getApiBaseUrl, getWsBaseUrl } from '../../../api/client';
 import { CenterMessage, ModulePage, PageHeader, Spinner } from '../../../components/layout/ModulePage';
 import { AppButton, AppCard, AppModal, AppToast, ConfirmModal, useToast } from '../../../components/ui';
 import { copyToClipboard } from '../../../utils/shareLinks';
@@ -41,7 +41,23 @@ import {
 import { DeliveryTrackingMap } from '../components/maps';
 import { DeliveryStatusPill, InfoRow, PaymentChannels } from '../components/shared';
 
-const TRACKING_BASE_URL = String(import.meta.env?.VITE_TRACKING_BASE_URL || 'https://koumipay.com/suivi/').replace(/\/?$/, '/');
+/**
+ * Lien de la page de suivi en direct (14 déc. 2026).
+ *
+ * Retour terrain, capture WhatsApp à l'appui : le lien partagé depuis le site
+ * ouvrait une page **blanche**. Il valait `https://koumipay.com/suivi/<token>`
+ * — une adresse **qui n'existe pas** : koumipay.com répond son gabarit avec un
+ * corps vide, et WhatsApp en fait même un aperçu, si bien que le lien a l'air
+ * valide. La page de suivi est servie par le backend, sur `/d/<token>/`.
+ *
+ * Le même défaut avait été corrigé dans KOUMI PAI mobile le 23 nov. 2026 et
+ * n'avait pas suivi ici — alors que la règle est « demande de livraison = la
+ * même chose des deux côtés ». Construction désormais identique à
+ * `koumi-pay/src/screens/DeliveryRequestDetailScreen.js` et à `koumi-buyer` :
+ * le lien suit l'API du site, donc la production pointe app.koumipay.com et le
+ * développement le serveur local.
+ */
+const trackingUrl = (token) => `${getApiBaseUrl()}/d/${token}/`;
 
 const LIVE_TRACKING_STATUSES = ['assigned', 'picked_up', 'in_transit'];
 const TRACKING_SOCKET_STATUSES = ['pending', ...LIVE_TRACKING_STATUSES];
@@ -486,12 +502,12 @@ function Detail({ requestId }) {
 
   // ── Liens de suivi ────────────────────────────────────────────────────
   const myTrackingUrl = request?.tracking_token
-    ? `${TRACKING_BASE_URL}${request.tracking_token}${request.seller_token ? `?k=${request.seller_token}` : ''}`
+    ? `${trackingUrl(request.tracking_token)}${request.seller_token ? `?k=${request.seller_token}` : ''}`
     : '';
 
   async function shareTracking() {
     if (!request?.tracking_token) return;
-    const url = `${TRACKING_BASE_URL}${request.tracking_token}`;
+    const url = trackingUrl(request.tracking_token);
     const text = `Suivez ma livraison Koumi en direct :\n${url}\n\nDemande #${String(request.id).slice(0, 8)}`;
     if (navigator.share) {
       try {
