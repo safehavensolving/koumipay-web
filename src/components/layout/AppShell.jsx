@@ -3,6 +3,7 @@ import { NavLink, useLocation } from 'react-router-dom';
 import { useAuth } from '../../contexts/AuthContext';
 import { useShop } from '../../contexts/ShopContext';
 import { shopTabLabel, shopTabPath } from '../../utils/sector';
+import { useLogoutMenu } from '../auth/LogoutMenu';
 
 const DRAWER_ITEMS = [
   { key: 'home', label: 'Accueil', icon: '▦', to: '/' },
@@ -107,8 +108,10 @@ function SidebarContent({ user, sellerProfile, logout, onNavigate }) {
 }
 
 export function AppShell({ children }) {
-  const { user, sellerProfile, logout } = useAuth();
+  const { user, sellerProfile } = useAuth();
   const [drawerOpen, setDrawerOpen] = useState(false);
+  // Déconnexion avec « Changer de compte » (koumi-pay useLogoutMenu).
+  const { requestLogout: logout, dialog: logoutDialog } = useLogoutMenu();
 
   return (
     <div className="min-h-screen bg-light-gray flex">
@@ -152,6 +155,7 @@ export function AppShell({ children }) {
         </header>
         <main className="flex-1 min-w-0 p-4 sm:p-8">{children}</main>
       </div>
+      {logoutDialog}
     </div>
   );
 }

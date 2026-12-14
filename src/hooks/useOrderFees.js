@@ -4,6 +4,8 @@ import { getAppConfig } from '../api/meta';
 
 // Repli hors connexion uniquement : le taux réel vient du back-office.
 export const DEFAULT_COMMISSION_RATE = 5;
+// Frais de service KOUMI payés par le client, en ligne séparée (repli hors connexion).
+export const DEFAULT_SERVICE_FEE = 5000;
 
 export const DELIVERY_VEHICLES = [
   { id: 'moto', label: 'Moto', tariff: 20000, hint: 'Colis légers, petits paquets', icon: '🏍️', isDefault: true },
@@ -25,7 +27,12 @@ let cachedFees = null;
 
 export function useOrderFees() {
   const [fees, setFees] = useState(
-    cachedFees || { deliveryTariffs: { moto: 20000, tricycle: 50000 }, koumiCommissionRate: DEFAULT_COMMISSION_RATE, loaded: false }
+    cachedFees || {
+      deliveryTariffs: { moto: 20000, tricycle: 50000 },
+      serviceFee: DEFAULT_SERVICE_FEE,
+      koumiCommissionRate: DEFAULT_COMMISSION_RATE,
+      loaded: false,
+    }
   );
   useEffect(() => {
     if (cachedFees) return undefined;
@@ -38,6 +45,7 @@ export function useOrderFees() {
             moto: Number(raw.delivery_tariffs?.moto) || 20000,
             tricycle: Number(raw.delivery_tariffs?.tricycle) || 50000,
           },
+          serviceFee: Number(raw.service_fee) || DEFAULT_SERVICE_FEE,
           koumiCommissionRate: Number(raw.koumi_commission_rate) || DEFAULT_COMMISSION_RATE,
           loaded: true,
         };

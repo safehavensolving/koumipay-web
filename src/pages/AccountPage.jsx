@@ -7,12 +7,14 @@ import { useShop } from '../contexts/ShopContext';
 import { ApiError, extractPagedResults } from '../api/client';
 import { getSellerProfile, listNotifications, listShops, patchSellerProfile, patchShop } from '../api/partnerDomain';
 import { formatGuineaPhoneInput } from '../utils/phone';
+import { hasSecurityPin, loadSecurityPinMeta } from '../utils/securityPin';
 import {
   BOUTIQUE_SUBSECTION_CHOICES,
   GUINEA_CITY_CHOICES,
   loadSellerProfileExtras,
   saveSellerProfileExtras,
 } from '../utils/sellerProfileExtras';
+import { useLogoutMenu } from '../components/auth/LogoutMenu';
 
 const PROFILE_CATEGORY_CHOICES = [
   { value: 'boutique', label: 'Boutique' },
@@ -103,9 +105,18 @@ function ActionRow({ icon, title, subtitle, onPress, tone = 'default' }) {
   );
 }
 
+/** État du code PIN, comme le résumé de koumi-pay AccountScreen. */
+function securitySummary() {
+  if (!hasSecurityPin()) return 'Aucun code PIN défini. Les écrans Finances, Dépenses et Stock restent ouverts.';
+  const meta = loadSecurityPinMeta();
+  if (!meta?.lastUpdatedAt) return 'Code PIN actif pour Finances, Dépenses et Stock.';
+  return `Code PIN actif. Dernière mise à jour : ${new Date(meta.lastUpdatedAt).toLocaleString('fr-FR')}`;
+}
+
 export function AccountPage() {
   const navigate = useNavigate();
-  const { user, logout, refreshProfile, sellerProfile: sessionSellerProfile } = useAuth();
+  const { user, refreshProfile, sellerProfile: sessionSellerProfile } = useAuth();
+  const { requestLogout, dialog: logoutDialog } = useLogoutMenu();
   const [sellerProfile, setSellerProfile] = useState(sessionSellerProfile);
   const [shops, setShops] = useState([]);
   const [profileDraft, setProfileDraft] = useState(emptyProfileDraft(sessionSellerProfile, '', user?.email));
@@ -393,7 +404,7 @@ export function AccountPage() {
       <ActionRow
         icon="🔒"
         title="Sécurité"
-        subtitle="Code PIN pour Finances, Dépenses et Stock — disponible prochainement sur le web."
+        subtitle={securitySummary()}
         onPress={() => navigate('/account/security')}
       />
 
@@ -405,7 +416,8 @@ export function AccountPage() {
         onPress={() => navigate('/account/documents')}
       />
 
-      <ActionRow icon="↪️" title="Déconnexion" subtitle="Quitter cette session Koumi Pay." onPress={logout} tone="danger" />
+      <ActionRow icon="↪️" title="Déconnexion" subtitle="Quitter cette session ou changer de compte." onPress={requestLogout} tone="danger" />
+      {logoutDialog}
 
       <SectionHeader title="Zone dangereuse" subtitle="Actions irréversibles sur votre compte." />
       <ActionRow

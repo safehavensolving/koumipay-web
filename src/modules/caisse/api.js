@@ -201,3 +201,30 @@ export async function openDocumentPreview(doc) {
     throw e;
   }
 }
+
+// ── Assistant vocal de vente (koumi-pay/src/api/voiceSale.js, 2 déc. 2026) ──
+//
+// Le site n'appelle jamais le fournisseur d'IA : il appelle le serveur KOUMI,
+// qui porte la clé. Le serveur répond à plat (sans `{success, data}`) et ne
+// renvoie **aucun montant** : recherche produit et calculs sont faits ici
+// (`voiceSale.js`). « Une IA peut se tromper dans une multiplication ; le
+// code, jamais. »
+
+/** Codes d'erreur du serveur — ils n'appellent pas le même geste du vendeur. */
+export const AI_ERROR_CODES = {
+  NO_ARTICLES: 'ai_no_articles',
+  QUOTA_EXCEEDED: 'ai_quota_exceeded',
+  DISABLED: 'ai_disabled',
+  UNAVAILABLE: 'ai_unavailable',
+};
+
+/** Envoie la phrase transcrite, reçoit ce que l'IA a compris. */
+export function understandSpokenSale(phrase) {
+  return apiRequestWithAuth('/ia/vente-vocale/', { method: 'POST', body: { phrase } });
+}
+
+/** Disponibilité et quota du jour : pas de bouton qui échouerait à tous les coups. */
+export async function getVoiceSaleStatus() {
+  const json = await apiRequestWithAuth('/ia/vente-vocale/statut/');
+  return json?.data ?? json;
+}

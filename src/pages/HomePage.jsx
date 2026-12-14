@@ -193,12 +193,17 @@ export function HomePage() {
         <KPIGrid items={kpiItems} amountsVisible={amountsVisible} />
         <SalesChart analytics={analytics} amountsVisible={amountsVisible} />
         <div className="grid sm:grid-cols-2 gap-6">
-          <InventoryAlerts alerts={stockAlerts} onPressItem={() => navigate('/stock')} />
+          {/* Comme le mobile : une alerte ouvre l'ajustement du produit, une vente son détail, une dépense la sienne. */}
+          <InventoryAlerts alerts={stockAlerts} onPressItem={(alert) => navigate(`/stock/produits/${alert.id}/ajuster`)} />
           <NotificationBell notifications={notifications} />
         </div>
         <div className="grid sm:grid-cols-2 gap-6">
-          <RecentSalesList sales={recentSales} amountsVisible={amountsVisible} onPressItem={() => navigate('/historique')} />
-          <RecentExpensesList expenses={recentExpenses} amountsVisible={amountsVisible} />
+          <RecentSalesList sales={recentSales} amountsVisible={amountsVisible} onPressItem={(sale) => navigate(`/ventes/${sale.id}`)} />
+          <RecentExpensesList
+            expenses={recentExpenses}
+            amountsVisible={amountsVisible}
+            onPressItem={(expense) => navigate(`/expenses/${expense.id}`)}
+          />
         </div>
       </div>
     </AppShell>

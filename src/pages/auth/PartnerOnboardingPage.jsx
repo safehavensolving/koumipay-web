@@ -6,11 +6,10 @@ import { useAuth } from '../../contexts/AuthContext';
 import { getPartnerActivitySectors } from '../../api/meta';
 import { ApiError } from '../../api/client';
 import { formatGuineaPhoneInput, normalizeGuineaPhone, validatePhone } from '../../utils/phone';
-import {
-  BOUTIQUE_SUBSECTION_CHOICES,
-  GUINEA_CITY_CHOICES,
-  saveSellerProfileExtras,
-} from '../../utils/sellerProfileExtras';
+import { GUINEA_CITY_CHOICES, saveSellerProfileExtras } from '../../utils/sellerProfileExtras';
+import { BoutiqueCategoryFields, useBoutiqueCategories } from '../../components/auth/BoutiqueCategoryFields';
+
+const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 export function PartnerOnboardingPage() {
   const navigate = useNavigate();
@@ -25,8 +24,8 @@ export function PartnerOnboardingPage() {
     last_name: '',
     shop_name: '',
     contact_phone: '',
+    email: '',
     sector: '',
-    boutique_subsection: '',
     activity_city: GUINEA_CITY_CHOICES[3],
     shop_address: '',
   });
@@ -54,26 +53,27 @@ export function PartnerOnboardingPage() {
     };
   }, []);
 
-  useEffect(() => {
-    if (form.sector !== 'boutique' && form.boutique_subsection) {
-      setForm((prev) => ({ ...prev, boutique_subsection: '' }));
-    }
-  }, [form.sector, form.boutique_subsection]);
+  // Catégorie officielle KOUMI (comme le mobile) : identifiants du référentiel serveur.
+  const [category, setCategory] = useState({ categoryId: '', subcategoryIds: [] });
+  const boutique = useBoutiqueCategories(form.sector === 'boutique');
 
   function set(field) {
     return (e) => setForm((prev) => ({ ...prev, [field]: e.target.value }));
   }
 
   const phoneError = form.contact_phone ? validatePhone(form.contact_phone) : '';
+  const emailValue = form.email.trim().toLowerCase();
+  const emailError = emailValue && !EMAIL_RE.test(emailValue) ? 'Adresse email invalide.' : '';
   const isReady =
     form.first_name.trim() &&
     form.last_name.trim() &&
     form.shop_name.trim() &&
     form.contact_phone.trim() &&
     !phoneError &&
+    !emailError &&
     form.sector &&
     form.activity_city &&
-    (form.sector !== 'boutique' || form.boutique_subsection);
+    (form.sector !== 'boutique' || (category.categoryId && category.subcategoryIds.length > 0));
 
   async function onSubmit(e) {
     e.preventDefault();
@@ -87,17 +87,15 @@ export function PartnerOnboardingPage() {
         shop_name: form.shop_name.trim(),
         sector: form.sector,
         contact_phone: normalizeGuineaPhone(form.contact_phone),
+        email: emailValue,
         address: form.shop_address.trim() || undefined,
         activity_city: form.activity_city,
         city: form.activity_city,
         business_city: form.activity_city,
-        activity_subsector: form.sector === 'boutique' ? form.boutique_subsection : '',
-        subcategory: form.sector === 'boutique' ? form.boutique_subsection : '',
+        boutique_category: form.sector === 'boutique' ? category.categoryId : '',
+        boutique_subcategories: form.sector === 'boutique' ? category.subcategoryIds : [],
       });
-      saveSellerProfileExtras({
-        activityCity: form.activity_city,
-        boutiqueSubsection: form.sector === 'boutique' ? form.boutique_subsection : '',
-      });
+      saveSellerProfileExtras({ activityCity: form.activity_city });
       navigate('/', { replace: true });
     } catch (e2) {
       setError(e2 instanceof ApiError ? e2.message : "Impossible de finaliser l'inscription.");
@@ -126,6 +124,17 @@ export function PartnerOnboardingPage() {
           error={phoneError}
         />
         <div>
+          <AppInput
+            label="Email (facultatif)"
+            type="email"
+            value={form.email}
+            onChange={set('email')}
+            placeholder="vous@exemple.com"
+            error={emailError}
+          />
+          <p className="text-xs text-muted mt-1">Pour recevoir vos documents et notifications par email.</p>
+        </div>
+        <div>
           <label className="block text-sm font-medium text-navy mb-1.5">Secteur d'activité</label>
           <select
             value={form.sector}
@@ -140,23 +149,16 @@ export function PartnerOnboardingPage() {
             ))}
           </select>
         </div>
-        {form.sector === 'boutique' && (
-          <div>
-            <label className="block text-sm font-medium text-navy mb-1.5">Sous-section boutique</label>
-            <select
-              value={form.boutique_subsection}
-              onChange={set('boutique_subsection')}
-              className="w-full rounded-xl border border-border px-3.5 py-3 bg-white text-[15px] text-navy"
-            >
-              <option value="">Sélectionnez une sous-section</option>
-              {BOUTIQUE_SUBSECTION_CHOICES.map((c) => (
-                <option key={c} value={c}>
-                  {c}
-                </option>
-              ))}
-            </select>
-          </div>
-        )}
+        {form.sector === 'boutique' ? (
+          <BoutiqueCategoryFields
+            categories={boutique.categories}
+            loading={boutique.loading}
+            error={boutique.error}
+            categoryId={category.categoryId}
+            subcategoryIds={category.subcategoryIds}
+            onChange={setCategory}
+          />
+        ) : null}
         <div>
           <label className="block text-sm font-medium text-navy mb-1.5">Ville</label>
           <select

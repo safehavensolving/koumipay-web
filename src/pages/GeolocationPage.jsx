@@ -5,6 +5,7 @@ import { AppButton, AppCard, AppToast, useToast } from '../components/ui';
 import { MapLocationPicker } from '../components/MapLocationPicker';
 import { getSellerProfile, getShopLocation, saveShopLocationToServer } from '../api/partnerDomain';
 import { ApiError } from '../api/client';
+import { getBrowserPosition } from '../modules/biens/location';
 import { useShop } from '../contexts/ShopContext';
 import {
   DEFAULT_SHOP_GEOLOCATION,
@@ -106,6 +107,21 @@ export function GeolocationPage() {
   const [draft, setDraft] = useState(DEFAULT_SHOP_GEOLOCATION);
   const [savedSnapshot, setSavedSnapshot] = useState(DEFAULT_SHOP_GEOLOCATION);
   const [loading, setLoading] = useState(true);
+  const [locating, setLocating] = useState(false);
+
+  // « Détecter ma position GPS » (koumi-pay GeolocationScreen) : position du navigateur.
+  async function detectMyPosition() {
+    setLocating(true);
+    try {
+      const { latitude, longitude } = await getBrowserPosition();
+      setDraft((prev) => ({ ...prev, latitude: String(latitude), longitude: String(longitude) }));
+      showToast({ message: 'Position détectée. Vérifiez le repère, puis enregistrez.', type: 'success' });
+    } catch (e) {
+      showToast({ message: e?.message || 'Position introuvable pour le moment.', type: 'error', duration: 5000 });
+    } finally {
+      setLocating(false);
+    }
+  }
 
   const hydrate = useCallback(async () => {
     setLoading(true);
@@ -303,6 +319,14 @@ export function GeolocationPage() {
         title="Coordonnées GPS"
         subtitle="Saisissez les coordonnées exactes de la boutique pour une localisation fiable."
       >
+        <AppButton
+          label={locating ? 'Détection en cours…' : 'Détecter ma position GPS'}
+          icon={<span>📍</span>}
+          variant="secondary"
+          loading={locating}
+          onPress={detectMyPosition}
+          className="w-full mb-3"
+        />
         <FieldLabel>Carte</FieldLabel>
         <p className="text-xs text-muted mb-2.5">
           Cliquez ou faites glisser le repère pour ajuster la position exacte de la boutique.

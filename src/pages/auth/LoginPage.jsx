@@ -5,11 +5,16 @@ import { AppButton, AppInput } from '../../components/ui';
 import { useAuth } from '../../contexts/AuthContext';
 import { ApiError } from '../../api/client';
 import { formatGuineaPhoneInput, isValidGuineaE164, normalizeGuineaPhone } from '../../utils/phone';
+import { consumePendingPrefillPhone } from '../../utils/accountHistory';
 
 /** Connexion vendeur par défaut : numéro + mot de passe. */
 export function LoginPage() {
   const { loginWithPhone } = useAuth();
-  const [phoneRaw, setPhoneRaw] = useState('');
+  // Numéro choisi dans « Changer de compte », repris une seule fois.
+  const [phoneRaw, setPhoneRaw] = useState(() => {
+    const pending = consumePendingPrefillPhone();
+    return pending ? formatGuineaPhoneInput(pending.replace(/^\+224/, '')) : '';
+  });
   const [password, setPassword] = useState('');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');

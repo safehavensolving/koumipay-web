@@ -30,6 +30,7 @@ import { getMe, postPartnerOnboarding } from '../api/me';
 import * as tokenStorage from '../auth/tokenStorage';
 import { authDevLog } from '../utils/authDevLog';
 import { setPinUserId } from '../utils/securityPin';
+import { rememberAccount } from '../utils/accountHistory';
 
 const AuthContext = createContext(null);
 
@@ -178,6 +179,15 @@ export function AuthProvider({ children }) {
     }
 
     await tokenStorage.saveTokens(payload.access, payload.refresh);
+
+    // « Changer de compte » (koumi-pay) : on retient le numéro, jamais le mot de passe.
+    if (source === 'phone_login' || source === 'phone_set_password') {
+      rememberAccount({
+        phone: payload.user?.phone,
+        displayName: [payload.user?.first_name, payload.user?.last_name].filter(Boolean).join(' ').trim(),
+        shopName: payload.seller_profile?.business_name || '',
+      });
+    }
 
     authDevLog('session.ready', {
       source,

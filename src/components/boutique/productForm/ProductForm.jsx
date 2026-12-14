@@ -45,6 +45,7 @@ export function ProductForm({
   submitLabel = '',
   requireMainImage = false,
   onToast,
+  onCreateInternalCategory = null,
 }) {
   const isEdit = mode === 'edit';
   const [values, setValues] = useState(() => (isEdit ? productValuesFromApi(initial) : emptyProductValues()));
@@ -212,6 +213,14 @@ export function ProductForm({
           ) : (
             <p className="text-sm text-muted">Aucun rayon interne pour le moment.</p>
           )}
+          {onCreateInternalCategory ? (
+            <InternalCategoryCreator
+              onCreate={async (name) => {
+                const created = await onCreateInternalCategory(name);
+                if (created?.id) set('internalCategoryId', created.id);
+              }}
+            />
+          ) : null}
         </Field>
       </FormSection>
 
@@ -384,5 +393,88 @@ export function ProductForm({
         </div>
       </div>
     </form>
+  );
+}
+
+// Création d'un rayon interne sans quitter le formulaire (mobile :
+// bouton « Créer un rayon interne » sous la liste des rayons).
+function InternalCategoryCreator({ onCreate }) {
+  const [open, setOpen] = useState(false);
+  const [name, setName] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+
+  const submit = async () => {
+    const trimmed = name.trim();
+    if (!trimmed) {
+      setError('Indiquez le nom du rayon.');
+      return;
+    }
+    setBusy(true);
+    setError('');
+    try {
+      await onCreate(trimmed);
+      setName('');
+      setOpen(false);
+    } catch (e) {
+      setError(e?.message || 'Création du rayon impossible.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  if (!open) {
+    return (
+      <button
+        type="button"
+        onClick={() => setOpen(true)}
+        className="mt-3 text-sm font-semibold text-emerald hover:underline cursor-pointer"
+      >
+        + Créer un rayon interne
+      </button>
+    );
+  }
+
+  return (
+    <div className="mt-3 flex flex-col gap-2">
+      <div className="flex flex-col sm:flex-row gap-2">
+        <input
+          autoFocus
+          value={name}
+          maxLength={120}
+          placeholder="Nom du rayon (ex. Boissons)"
+          onChange={(e) => setName(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter') {
+              e.preventDefault();
+              submit();
+            }
+          }}
+          className={INPUT}
+        />
+        <div className="flex gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={submit}
+            disabled={busy}
+            className="px-4 py-2 rounded-lg bg-emerald text-white text-sm font-semibold disabled:opacity-60 cursor-pointer"
+          >
+            {busy ? 'Création…' : 'Créer'}
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setOpen(false);
+              setName('');
+              setError('');
+            }}
+            className="px-4 py-2 rounded-lg border border-border text-navy text-sm font-medium cursor-pointer"
+          >
+            Annuler
+          </button>
+        </div>
+      </div>
+      {error ? <p className="text-sm text-danger">{error}</p> : null}
+    </div>
   );
 }

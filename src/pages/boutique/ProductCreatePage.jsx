@@ -9,6 +9,7 @@ import { AppButton, AppModal, AppToast, useToast } from '../../components/ui';
 import { BoutiqueLayout, PageHeader } from '../../components/boutique/BoutiqueLayout';
 import { LocationRequiredCard, shopHasLocation } from '../../components/boutique/LocationRequired';
 import { ProductForm } from '../../components/boutique/productForm/ProductForm';
+import { createProductCategory } from '../../modules/stock/api';
 import { VIDEO_MODES, buildProductPayload } from '../../components/boutique/productForm/productValues';
 import { ApiError, extractPagedResults } from '../../api/client';
 import { createProduct, listProductCategories, uploadProductPhotos, uploadProductVideo } from '../../api/partnerDomain';
@@ -79,6 +80,13 @@ function CreateProduct({ shop }) {
         <ProductForm
           mode="create"
           internalCategories={internalCategories}
+          onCreateInternalCategory={async (name) => {
+            const json = await createProductCategory({ shop_id: shop.id, name, category_type: 'stockable' });
+            const created = json?.data;
+            if (created?.id) setInternalCategories((prev) => [...prev, created]);
+            showToast({ message: `Rayon « ${name} » créé.`, type: 'success' });
+            return created;
+          }}
           onSubmit={handleSubmit}
           submitting={saving}
           videoUploading={videoUploading}

@@ -197,10 +197,13 @@ function Dashboard({ shop }) {
         <div className="mb-4" />
       )}
 
-      <div className="grid grid-cols-3 gap-2 mb-5">
+      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 mb-5">
         <Shortcut icon="📋" label="Mes chambres" to={P.list} />
         <Shortcut icon="📅" label="Réservations" to={P.requests} />
         <Shortcut icon="✏️" label="Disponibilités" to={`${P.list}?mode=availability`} />
+        {/* Le client arrive et montre son code : c'est ce geste qui déclenche
+            le versement de KOUMI — il a sa place sur l'accueil (koumi-pay). */}
+        <Shortcut icon="🔳" label="Arrivée client" to={P.arrival} />
       </div>
 
       {stays.length ? (

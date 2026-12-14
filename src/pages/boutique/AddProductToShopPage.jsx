@@ -97,6 +97,16 @@ function StockList({ shop }) {
           ))}
         </div>
       )}
+      <div className="mt-6 border-t border-border pt-4 flex flex-col items-center gap-2">
+        <p className="text-xs text-muted">Le produit n’est pas encore dans votre stock ?</p>
+        <button
+          type="button"
+          onClick={() => navigate('/boutique/produits/nouveau')}
+          className="w-full sm:w-auto px-5 py-2.5 rounded-xl border border-emerald text-emerald text-sm font-semibold hover:bg-success-bg cursor-pointer"
+        >
+          + Créer un nouveau produit
+        </button>
+      </div>
     </>
   );
 }

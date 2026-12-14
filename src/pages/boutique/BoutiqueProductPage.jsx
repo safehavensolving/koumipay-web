@@ -12,6 +12,7 @@ import { deleteProduct } from '../../api/boutiqueOnline';
 import { formatGnf } from '../../utils/money';
 import { formatViews } from '../../utils/format';
 import { copyToClipboard, shareLinks } from '../../utils/shareLinks';
+import { deliveryVehiclesWithTariffs, useOrderFees } from '../../hooks/useOrderFees';
 
 const PRODUCT_LOCKED_MESSAGE =
   'Impossible de supprimer ce produit. Il est lié à des factures existantes. Vous pouvez le désactiver.';
@@ -57,7 +58,27 @@ function Gallery({ product }) {
   );
 }
 
+function Section({ title, subtitle, children }) {
+  return (
+    <section className="bg-white border border-border rounded-2xl p-4">
+      <p className="text-[15px] font-semibold text-navy">{title}</p>
+      {subtitle ? <p className="text-xs text-muted">{subtitle}</p> : null}
+      <div className="mt-2">{children}</div>
+    </section>
+  );
+}
+
+function Metric({ label, value, danger = false }) {
+  return (
+    <div className="bg-light-gray rounded-xl px-3 py-2">
+      <p className="text-[11px] text-muted">{label}</p>
+      <p className={`text-sm font-bold ${danger ? 'text-danger' : 'text-navy'}`}>{value}</p>
+    </div>
+  );
+}
+
 function ProductDetail({ productId }) {
+  const orderFees = useOrderFees();
   const navigate = useNavigate();
   const { toast, showToast } = useToast();
   const [product, setProduct] = useState(null);
@@ -183,6 +204,14 @@ function ProductDetail({ productId }) {
   const options = Array.isArray(product.variant_options) ? product.variant_options : [];
   const variantName = product.variant_type === 'autre' ? product.variant_type_label || 'Autre' : product.variant_type;
   const canDelete = product.can_delete !== false;
+  // Sections reprises de koumi-pay PartnerProductDetailScreen : marge, couleurs,
+  // livraison et frais, vidéo, détails.
+  const margin = Number(product.price || 0) - Number(product.cost_price || 0);
+  const promoMargin = product.has_promo ? Number(product.promotional_price || 0) - Number(product.cost_price || 0) : null;
+  const productColors = Array.isArray(product.colors) ? product.colors : [];
+  const legacyVariants = Array.isArray(product.variants) ? product.variants : [];
+  const vehicles = deliveryVehiclesWithTariffs(orderFees.deliveryTariffs);
+  const vehicle = vehicles.find((v) => v.id === product.delivery_vehicle) || vehicles[0];
   const current = confirm ? ACTIONS[confirm] : null;
 
   return (
@@ -211,8 +240,84 @@ function ProductDetail({ productId }) {
             <p className="text-xs text-muted mt-1">
               👁 {formatViews(product.views_count)} · {product.is_active === false ? 'Inactif' : 'Actif'}
             </p>
+            <div className="flex flex-wrap gap-1.5 mt-2">
+              <span className={`text-[11px] font-semibold px-2 py-0.5 rounded-full ${product.is_available === false ? 'bg-warning-bg-soft text-warning-text-soft' : 'bg-success-bg text-emerald'}`}>
+                {product.is_available === false ? 'Indisponible' : 'Disponible'}
+              </span>
+              {product.has_promo ? (
+                <span className="text-[11px] font-semibold px-2 py-0.5 rounded-full bg-success-bg text-emerald">Promo</span>
+              ) : null}
+            </div>
             {product.description ? <p className="text-sm text-navy mt-3 whitespace-pre-line">{product.description}</p> : null}
+            {product.is_free_delivery ? (
+              <p className="inline-flex items-center gap-1.5 mt-3 text-xs font-medium text-emerald bg-success-bg rounded-full px-3 py-1">
+                🚚 Livraison gratuite affichée sur KOUMI
+              </p>
+            ) : null}
           </section>
+
+          <Section title="Prix et marge" subtitle="Lecture rapide du produit">
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+              <Metric label="Prix vente" value={formatGnf(Number(product.price || 0))} />
+              <Metric label="Prix achat" value={formatGnf(Number(product.cost_price || 0))} />
+              <Metric label="Marge" value={formatGnf(margin)} danger={margin < 0} />
+              <Metric label="Stock" value={String(Number(product.current_stock ?? 0))} />
+            </div>
+            {product.has_promo ? (
+              <div className="mt-3">
+                <Info label="Prix promotionnel" value={formatGnf(Number(product.promotional_price || 0))} />
+                {promoMargin !== null ? (
+                  <div className="flex justify-between gap-4 py-1.5 text-sm border-t border-border">
+                    <span className="text-muted">Marge avec promo</span>
+                    <span className={promoMargin < 0 ? 'text-danger font-semibold' : 'text-navy'}>{formatGnf(promoMargin)}</span>
+                  </div>
+                ) : null}
+              </div>
+            ) : null}
+          </Section>
+
+          {product.video || product.video_url ? (
+            <Section title="Vidéo">
+              {product.video ? (
+                <div className="flex items-center gap-3">
+                  {product.video.thumbnail_url ? (
+                    <img src={resolveApiAssetUrl(product.video.thumbnail_url)} alt="" className="w-20 h-14 rounded-lg object-cover" />
+                  ) : (
+                    <span className="w-20 h-14 rounded-lg bg-navy text-white flex items-center justify-center">▶</span>
+                  )}
+                  <span className="text-sm text-navy">Vidéo importée · {product.video.duration_seconds} s</span>
+                </div>
+              ) : null}
+              {product.video_url ? (
+                <a href={product.video_url} target="_blank" rel="noreferrer" className="block text-sm text-emerald truncate mt-2">
+                  ▶ Lien {product.video_provider === 'tiktok' ? 'TikTok' : 'YouTube'} : {product.video_url}
+                </a>
+              ) : null}
+            </Section>
+          ) : null}
+
+          <Section title="Couleurs disponibles" subtitle={productColors.length ? `${productColors.length} couleur(s)` : 'Aucune'}>
+            {productColors.length ? (
+              <div className="flex flex-wrap gap-2">
+                {productColors.map((c, i) => (
+                  <span key={i} className="inline-flex items-center gap-1.5 text-sm text-navy bg-light-gray rounded-full px-2.5 py-1">
+                    <span className="size-3.5 rounded-full border border-border" style={{ backgroundColor: c.hex || '#CBD5E1' }} />
+                    {c.name}
+                  </span>
+                ))}
+              </div>
+            ) : (
+              <p className="text-sm text-muted">Aucune couleur définie pour ce produit.</p>
+            )}
+          </Section>
+
+          <Section title="Livraison et frais" subtitle="Paramètres appliqués à chaque commande">
+            <Info label="Véhicule de livraison" value={`${vehicle.label} · ${formatGnf(Number(product.delivery_tariff || vehicle.tariff))}`} />
+            <Info label="Frais de livraison" value="Livraison payante (à la charge du client)" />
+            <Info label="Frais KOUMI (selon barème)" value={formatGnf(Number(product.koumi_fee || 0))} />
+            <Info label="Prix affiché sur KOUMI" value={formatGnf(Number(product.koumi_display_price || product.price || 0))} />
+            <Info label={`Frais de service KOUMI (${formatGnf(orderFees.serviceFee)})`} value="À la charge du client, en ligne séparée" />
+          </Section>
 
           <section className="bg-white border border-border rounded-2xl p-4">
             <p className="text-xs font-semibold text-muted mb-2">Lien de l’article</p>
@@ -236,7 +341,25 @@ function ProductDetail({ productId }) {
             <Info label="Rayon interne" value={product.category_name} />
             <Info label="Type" value={product.is_stockable ? 'Produit stockable' : 'Service / hors stock'} />
             {product.is_stockable ? <Info label="Stock" value={Math.round(Number(product.current_stock) || 0)} /> : null}
+            <Info label="Seuil stock bas" value={String(Number(product.low_stock_threshold ?? 0))} />
           </section>
+
+          {legacyVariants.length ? (
+            <Section title="Variantes" subtitle={legacyVariants.map((v) => v.name).join(', ')}>
+              {legacyVariants.map((v, i) => (
+                <div key={i} className="py-1.5">
+                  <p className="text-sm font-medium text-navy">{v.name}</p>
+                  <div className="flex flex-wrap gap-1.5 mt-1">
+                    {(v.values || []).map((val, j) => (
+                      <span key={j} className="text-xs bg-light-gray text-navy rounded-full px-2.5 py-0.5">
+                        {val}
+                      </span>
+                    ))}
+                  </div>
+                </div>
+              ))}
+            </Section>
+          ) : null}
 
           {options.length ? (
             <section className="bg-white border border-border rounded-2xl p-4">

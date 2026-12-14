@@ -5,6 +5,7 @@ import { OtpSixBoxes } from '../components/auth/OtpSixBoxes';
 import { useAuth } from '../contexts/AuthContext';
 import {
   SECURITY_PIN_LENGTH,
+  clearSecurityPin,
   hasSecurityPin,
   loadSecurityPinMeta,
   saveSecurityPin,
@@ -76,6 +77,7 @@ export function SecurityPage() {
   const [resetConfirm, setResetConfirm] = useState('');
   const [otpCode, setOtpCode] = useState('');
   const [otpVerified, setOtpVerified] = useState(false);
+  const [disablePin, setDisablePin] = useState('');
 
   const accountPhone = useMemo(
     () => user?.phone || sellerProfile?.phone || sellerProfile?.contact_phone || '',
@@ -100,6 +102,31 @@ export function SecurityPage() {
     return () => resetOtpFlow();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [hydrate]);
+
+  // Désactivation du PIN, confirmée par le code actuel (koumi-pay SecuritySettingsScreen).
+  async function deactivatePin() {
+    if (disablePin.length !== SECURITY_PIN_LENGTH) {
+      showToast({ message: `Saisissez votre code PIN à ${SECURITY_PIN_LENGTH} chiffres pour confirmer la désactivation.`, type: 'error' });
+      return;
+    }
+    setSaving(true);
+    try {
+      const valid = await verifySecurityPin(disablePin);
+      if (!valid) {
+        showToast({ message: 'Le code PIN saisi ne correspond pas au code actif.', type: 'error' });
+        setDisablePin('');
+        return;
+      }
+      clearSecurityPin();
+      setPinConfigured(false);
+      setPinMeta(null);
+      setDisablePin('');
+      setOpenSection(null);
+      showToast({ message: 'Code PIN désactivé : vos écrans sont maintenant accessibles sans code.', type: 'success' });
+    } finally {
+      setSaving(false);
+    }
+  }
 
   function toggleSection(key) {
     setOpenSection((prev) => (prev === key ? null : key));
@@ -353,6 +380,23 @@ export function SecurityPage() {
               disabled={!otpVerified}
               className="mt-5 w-full"
             />
+          </Accordion>
+
+          <Accordion
+            title="Désactiver le code PIN"
+            subtitle="Supprimez la protection par code PIN. Les écrans ne seront plus verrouillés."
+            icon="🛡️"
+            tone="danger"
+            open={openSection === 'disable'}
+            onToggle={() => toggleSection('disable')}
+          >
+            <p className="flex gap-2 text-xs text-danger bg-danger-bg-soft rounded-xl p-3">
+              <span aria-hidden>⚠️</span>
+              Après désactivation, Finances, Dépenses et Stock seront accessibles sans code.
+            </p>
+            <FieldLabel>Confirmez avec votre code PIN actuel</FieldLabel>
+            <OtpSixBoxes value={disablePin} onChange={setDisablePin} length={SECURITY_PIN_LENGTH} disabled={saving} />
+            <AppButton label="Désactiver le code PIN" variant="danger" onPress={deactivatePin} loading={saving} className="mt-5 w-full" />
           </Accordion>
         </>
       )}

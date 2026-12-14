@@ -161,6 +161,30 @@ export function updateRequestStatus(id, status, internalNote) {
   });
 }
 
+// ── Arrivée d'un client (réservation hôtel avec acompte, 23 nov. 2026) ──────
+//
+// Copie de koumi-pay/src/api/realEstate.js. L'hôtelier **lit avant de
+// valider** : le scan rend la réservation et le montant à créditer sans rien
+// écrire ; la confirmation déplace l'argent (commission prélevée, wallet
+// crédité) et ne se reprend pas. Le jeton est redemandé à la confirmation :
+// l'identifiant de la réservation, qui circule partout, ne doit pas suffire.
+
+/** Lit un code d'arrivée. N'écrit rien, ne crédite rien. */
+export function scanBookingArrivalCode(token, balancePaidMethod = 'cash') {
+  return apiRequestWithAuth(`${BASE}/bookings/scan/`, {
+    method: 'POST',
+    body: { token, balance_paid_method: balancePaidMethod },
+  });
+}
+
+/** Confirme l'arrivée. `balancePaidMethod` : cash | koumipay | no_show. */
+export function confirmBookingArrival(token, balancePaidMethod, note = '') {
+  return apiRequestWithAuth(`${BASE}/bookings/confirm-arrival/`, {
+    method: 'POST',
+    body: { token, balance_paid_method: balancePaidMethod, note },
+  });
+}
+
 // ── Occupations des chambres (caisse / facturation, Master 1 §4.1) ──────────
 
 /** `{ today, summary, occupations[] }` */

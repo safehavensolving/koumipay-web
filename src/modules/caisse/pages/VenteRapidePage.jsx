@@ -20,7 +20,7 @@ import { ModulePage, PageHeader } from '../../../components/layout/ModulePage';
 import { AppModal } from '../../../components/ui';
 import { useAuth } from '../../../contexts/AuthContext';
 import { formatGnf } from '../../../utils/money';
-import { createSale, listAllInventoryProducts, listCustomers, openDocumentPreview } from '../api';
+import { createSale, getVoiceSaleStatus, listAllInventoryProducts, listCustomers, openDocumentPreview } from '../api';
 import { loadCatalogCache, saveCatalogCache } from '../catalogCache';
 import {
   DOC_CHOICES,
@@ -39,6 +39,8 @@ import { OffstockLineCard, ServiceLineCard } from '../components/LineCards';
 import { ServicePickerModal } from '../components/ServicePickerModal';
 import { StayPeriodPicker } from '../components/StayPeriodPicker';
 import { StockPickerModal } from '../components/StockPickerModal';
+import { VoiceSaleAssistant } from '../components/VoiceSaleAssistant';
+import { ETAT } from '../voiceSale';
 
 function ChipGroup({ items, value, onChange, size = 'md' }) {
   return (
@@ -103,6 +105,16 @@ function SummaryRow({ label, value, className = '' }) {
   );
 }
 
+/** Avertissement d'une ligne remplie par l'assistant vocal (orange / rouge). */
+function VoiceHint({ line }) {
+  if (!line.voice || line.voice.etat === ETAT.OK || !line.voice.raisons?.length) return null;
+  return (
+    <p className={`text-[11px] ${line.voice.etat === ETAT.MANQUANT ? 'text-[#B91C1C]' : 'text-[#B45309]'}`}>
+      {line.voice.raisons.join(' · ')}
+    </p>
+  );
+}
+
 function VenteRapide({ shop }) {
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
@@ -126,6 +138,11 @@ function VenteRapide({ shop }) {
   const [paymentMethod, setPaymentMethod] = useState('cash');
   const [submitting, setSubmitting] = useState(false);
   const [customerModalVisible, setCustomerModalVisible] = useState(false);
+  // ── Assistant vocal de vente (koumi-pay, cahier du 2 déc. 2026) ──────────
+  // Le bouton n'apparaît que si le serveur peut réellement répondre : sans
+  // clé, ou coupé au back-office, il échouerait à tous les coups.
+  const [voiceAvailable, setVoiceAvailable] = useState(false);
+  const [voiceVisible, setVoiceVisible] = useState(false);
   const [stockPickerVisible, setStockPickerVisible] = useState(false);
   const [stockPickerTab, setStockPickerTab] = useState('stock');
   const [servicePickerLineId, setServicePickerLineId] = useState(null);
@@ -273,6 +290,87 @@ function VenteRapide({ shop }) {
 
   const stayPickerLine = useMemo(() => lines.find((l) => l.id === stayPickerLineId) || null, [lines, stayPickerLineId]);
 
+  useEffect(() => {
+    let cancelled = false;
+    getVoiceSaleStatus()
+      .then((status) => {
+        if (!cancelled) setVoiceAvailable(Boolean(status?.available));
+      })
+      .catch(() => {
+        // Serveur ancien, hors ligne, route absente : pas de micro. La vente
+        // à la main n'est jamais touchée.
+        if (!cancelled) setVoiceAvailable(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  /**
+   * Lignes dictées qui ne passeraient pas telles quelles : écartées par le
+   * filtre de validité, sans prix, ou fiche pas encore choisie parmi
+   * plusieurs. R8 et R12 : une seule suffit à bloquer « Créer la vente » —
+   * aucune ligne dictée ne disparaît en silence.
+   */
+  const voiceIncomplete = useMemo(
+    () =>
+      lines.filter(
+        (l) =>
+          l.voice &&
+          (l.voice.etat === ETAT.MANQUANT ||
+            !parsedLines.some((pl) => pl.id === l.id) ||
+            String(l.unitPrice ?? '').trim() === '' ||
+            String(l.qty ?? '').trim() === '' ||
+            (l.voice.choix?.length > 1 && !l.productId))
+      ),
+    [lines, parsedLines]
+  );
+  const voiceBlocking = voiceIncomplete.length > 0;
+
+  const handleVoiceApply = useCallback(({ lignes, comprehension }) => {
+    if (!lignes?.length) return;
+    setLines(lignes);
+
+    // R11 : le devis ne sort pas de stock — c'est ce que « proforma » veut dire ici.
+    const doc = comprehension?.document || 'vente';
+    if (doc === 'devis') {
+      setSaleType('proforma');
+      setDocKind('invoice');
+    } else {
+      setSaleType('normal');
+      setDocKind(doc === 'facture' ? 'invoice' : 'receipt');
+    }
+
+    if (comprehension?.client) {
+      setClientName(comprehension.client);
+      setSelectedCustomer(null);
+    }
+
+    // `discount` est un **montant** : une remise en pourcent se convertit
+    // sur le sous-total des lignes dictées.
+    const remise = comprehension?.remise;
+    if (remise?.type === 'montant') {
+      setDiscount(String(Math.round(remise.valeur)));
+    } else if (remise?.type === 'pourcent') {
+      const sousTotal = lignes.reduce((somme, l) => somme + parseAmount(l.qty) * parseAmount(l.unitPrice), 0);
+      setDiscount(String(Math.round((sousTotal * remise.valeur) / 100)));
+    }
+
+    if (comprehension?.tva != null) setVatRate(String(comprehension.tva));
+
+    // Le moyen de paiement dit en clair est ramené aux choix de l'écran ;
+    // rien ne change quand aucun ne correspond.
+    const dit = String(comprehension?.paiement || '')
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .toLowerCase();
+    if (dit) {
+      if (/espece|cash|liquide/.test(dit)) setPaymentMethod('cash');
+      else if (/money|momo|orange|mtn|wave|electronique|mobile/.test(dit)) setPaymentMethod('mobile_money');
+      else if (/virement|banque|bank/.test(dit)) setPaymentMethod('bank_transfer');
+    }
+  }, []);
+
   const totals = useMemo(
     () => computeSaleTotals(parsedLines, parseAmount(discount), parseAmount(vatRate)),
     [parsedLines, discount, vatRate]
@@ -342,7 +440,13 @@ function VenteRapide({ shop }) {
   }
 
   const updateLine = useCallback((id, field, value) => {
-    setLines((prev) => prev.map((l) => (l.id === id ? { ...l, [field]: value } : l)));
+    // Une ligne dictée que le vendeur corrige n'est plus « à vérifier » :
+    // son avertissement s'efface (le blocage, lui, relit les valeurs).
+    setLines((prev) =>
+      prev.map((l) =>
+        l.id === id ? { ...l, [field]: value, voice: l.voice ? { ...l.voice, etat: ETAT.OK, raisons: [] } : l.voice } : l
+      )
+    );
   }, []);
 
   const removeLine = useCallback((id) => {
@@ -482,11 +586,30 @@ function VenteRapide({ shop }) {
 
       <div className="lg:grid lg:grid-cols-[minmax(0,1fr)_380px] lg:gap-5 lg:items-start">
         <div className="min-w-0">
+          {voiceAvailable ? (
+            <button
+              type="button"
+              onClick={() => setVoiceVisible(true)}
+              className="w-full mb-3 flex items-center gap-3 bg-navy border-[1.5px] border-emerald rounded-2xl px-3 py-2.5 text-left cursor-pointer hover:bg-navy/90"
+            >
+              <span className="size-8 rounded-full bg-emerald flex items-center justify-center text-white" aria-hidden>
+                🎤
+              </span>
+              <span className="flex-1 min-w-0">
+                <span className="block text-[13px] font-semibold text-white">Dicter la vente</span>
+                <span className="block text-[11px] text-[#94A3B8] truncate">Dites vos produits, l’écran se remplit</span>
+              </span>
+              <span className="text-[#94A3B8]" aria-hidden>
+                ›
+              </span>
+            </button>
+          ) : null}
+
           {/* ── Produits du stock ── */}
           <SectionCard title="Produits du stock">
             {stockLines.length > 0 ? (
-              <div className="divide-y divide-border">
-                <div className="hidden sm:grid grid-cols-[minmax(0,2fr)_110px_120px_120px] gap-2 pb-2 text-[11px] font-semibold uppercase text-muted">
+              <div className="@container divide-y divide-border">
+                <div className="hidden @lg:grid grid-cols-[minmax(0,2fr)_110px_120px_120px] gap-2 pb-2 text-[11px] font-semibold uppercase text-muted">
                   <span>Désignation</span>
                   <span className="text-center">Qté</span>
                   <span className="text-right">Prix.U</span>
@@ -497,10 +620,19 @@ function VenteRapide({ shop }) {
                   const price = parseAmount(line.unitPrice);
                   const total = qty * price;
                   const noCost = parseAmount(line.unitCost) === 0;
+                  // Codes couleur du cahier : vert trouvé, orange à vérifier, rouge manquant.
+                  const voiceTint =
+                    line.voice?.etat === ETAT.MANQUANT
+                      ? 'bg-[#FEF2F2]'
+                      : line.voice?.etat === ETAT.VERIFIER
+                        ? 'bg-[#FFFBEB]'
+                        : line.voice
+                          ? 'bg-[#F0FDF4]'
+                          : '';
                   return (
                     <div
                       key={line.id}
-                      className="grid grid-cols-[minmax(0,1fr)_auto] sm:grid-cols-[minmax(0,2fr)_110px_120px_120px] gap-2 py-2.5 items-center"
+                      className={`grid grid-cols-[minmax(0,1fr)_auto] @lg:grid-cols-[minmax(0,2fr)_110px_120px_120px] gap-2 py-2.5 items-center ${voiceTint ? `${voiceTint} -mx-2 px-2 rounded-lg` : ''}`}
                     >
                       <div className="min-w-0">
                         <p className="text-[14px] font-medium text-navy truncate">{line.label || '—'}</p>
@@ -513,7 +645,7 @@ function VenteRapide({ shop }) {
                           <p className="text-[11px] text-muted truncate">{line.barcode}</p>
                         ) : null}
                       </div>
-                      <div className="flex items-center justify-center gap-1 sm:order-none order-3">
+                      <div className="flex items-center justify-center gap-1 @lg:order-none order-3">
                         <button
                           type="button"
                           onClick={() => updateLine(line.id, 'qty', String(Math.max(1, qty - 1)))}
@@ -538,7 +670,7 @@ function VenteRapide({ shop }) {
                           +
                         </button>
                       </div>
-                      <div className="order-4 sm:order-none">
+                      <div className="order-4 @lg:order-none">
                         <input
                           className="w-full text-right rounded-lg border border-border px-2 py-1 text-[14px] text-navy outline-none focus:border-emerald"
                           inputMode="numeric"
@@ -548,9 +680,14 @@ function VenteRapide({ shop }) {
                           aria-label="Prix unitaire"
                         />
                       </div>
-                      <p className="text-right text-[14px] font-bold text-navy order-2 sm:order-none">
+                      <p className="text-right text-[14px] font-bold text-navy order-2 @lg:order-none">
                         {total > 0 ? formatGnf(total) : '—'}
                       </p>
+                      {line.voice && line.voice.etat !== ETAT.OK ? (
+                        <div className="col-span-full order-5 @lg:order-none">
+                          <VoiceHint line={line} />
+                        </div>
+                      ) : null}
                     </div>
                   );
                 })}
@@ -587,6 +724,8 @@ function VenteRapide({ shop }) {
             <SectionCard title={hotelMode ? 'Chambres, services et hors stock' : 'Services et hors stock'}>
               {otherLines.map((line) =>
                 line.entryType === 'service' ? (
+                  <div key={line.id}>
+                  <VoiceHint line={line} />
                   <ServiceLineCard
                     key={line.id}
                     line={line}
@@ -597,6 +736,7 @@ function VenteRapide({ shop }) {
                     onPickProduct={() => (hotelMode ? setServicePickerLineId(line.id) : openStockPicker('service'))}
                     onPickStay={() => setStayPickerLineId(line.id)}
                   />
+                  </div>
                 ) : (
                   <OffstockLineCard
                     key={line.id}
@@ -803,16 +943,34 @@ function VenteRapide({ shop }) {
             ) : null}
           </div>
 
+          {voiceBlocking ? (
+            <p className="flex gap-2 text-xs text-[#B91C1C] bg-[#FEF2F2] border border-[#FCA5A5] rounded-xl p-3 mb-3">
+              <span aria-hidden>⊘</span>
+              <span>
+                {voiceIncomplete.length === 1
+                  ? `« ${voiceIncomplete[0].label || voiceIncomplete[0].voice.produitDit} » : ligne dictée incomplète (prix, quantité ou produit à choisir). Complétez-la pour valider.`
+                  : `${voiceIncomplete.length} lignes dictées sont incomplètes. Complétez-les pour valider — aucune ne sera supprimée en silence.`}
+              </span>
+            </p>
+          ) : null}
+
           <button
             type="button"
             onClick={onSave}
-            disabled={submitting || !parsedLines.length}
+            disabled={submitting || !parsedLines.length || voiceBlocking}
             className="w-full py-4 rounded-2xl bg-emerald text-white font-semibold text-base disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer mb-6"
           >
             {submitting ? 'Enregistrement…' : '✓ Créer la vente'}
           </button>
         </div>
       </div>
+
+      <VoiceSaleAssistant
+        visible={voiceVisible}
+        onClose={() => setVoiceVisible(false)}
+        onApply={handleVoiceApply}
+        products={products}
+      />
 
       <CustomerCreateModal
         visible={customerModalVisible}

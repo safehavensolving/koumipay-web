@@ -175,6 +175,20 @@ function QuickInvoice({ shop }) {
   }
 
   async function handleSubmit() {
+    // Une ligne commencée (prix ou produit) sans désignation ni quantité ne
+    // doit pas disparaître du document sans que le vendeur le sache.
+    const incomplete = lines.filter(
+      (l) =>
+        (l.description.trim() || l.unit_price || l.productId) &&
+        (!(parseFloat(l.quantity) > 0) || !l.description.trim())
+    );
+    if (incomplete.length) {
+      setAlert({
+        title: 'Lignes incomplètes',
+        message: 'Complétez la désignation et la quantité de chaque ligne avant de créer le document.',
+      });
+      return;
+    }
     const validLines = lines.filter((l) => l.description.trim() && parseFloat(l.unit_price) > 0);
     if (!validLines.length) {
       setAlert({ title: 'Lignes manquantes', message: 'Ajoutez au moins une ligne avec désignation et prix.' });
@@ -190,6 +204,27 @@ function QuickInvoice({ shop }) {
       });
       return;
     }
+    // Une ligne nommée mais sans prix était **supprimée en silence** à la
+    // création (koumi-pay, déc. 2026) : on le dit au lieu de faire
+    // disparaître un article.
+    const pricelessLines = lines.filter((l) => l.description.trim() && !(parseFloat(l.unit_price) > 0));
+    if (pricelessLines.length) {
+      const names = pricelessLines.map((l) => l.description.trim()).join(', ');
+      setAlert({
+        title: 'Prix manquant',
+        message:
+          pricelessLines.length > 1
+            ? `Ces articles n'ont pas de prix et ne seront pas sur le document : ${names}.`
+            : `« ${names} » n'a pas de prix et ne sera pas sur le document.`,
+        cancelLabel: 'Compléter les prix',
+        actions: [{ label: 'Créer sans ces lignes', onPress: () => submitDocument(validLines) }],
+      });
+      return;
+    }
+    await submitDocument(validLines);
+  }
+
+  async function submitDocument(validLines) {
     setSaving(true);
     try {
       let templateFields = {};
@@ -630,7 +665,7 @@ function QuickInvoice({ shop }) {
               }}
             />
           ))}
-          <AppButton label={alert?.actions ? 'Annuler' : 'OK'} variant="ghost" onPress={() => setAlert(null)} />
+          <AppButton label={alert?.cancelLabel || (alert?.actions ? 'Annuler' : 'OK')} variant="ghost" onPress={() => setAlert(null)} />
         </div>
       </AppModal>
     </>

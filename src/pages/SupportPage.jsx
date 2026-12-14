@@ -1,3 +1,5 @@
+import { useEffect, useState } from 'react';
+import { getAppConfig } from '../api/meta';
 import {
   PublicLayout,
   SUPPORT_EMAIL,
@@ -51,6 +53,49 @@ const FAQ = [
   },
 ];
 
+// Réseaux de KOUMI, comme l'écran Assistance de l'application mobile.
+const SOCIALS = [
+  { icon: '📘', label: 'Facebook', value: '@koumiapp', href: 'https://www.facebook.com/koumiapp' },
+  { icon: '🎵', label: 'TikTok', value: '@koumiapp', href: 'https://www.tiktok.com/@koumiapp' },
+];
+
+/** « +224613344843 » → « +224 613 34 48 43 ». */
+function formatPhone(raw) {
+  const digits = String(raw || '').replace(/\D/g, '');
+  const local = digits.startsWith('224') ? digits.slice(3) : digits;
+  if (local.length !== 9) return String(raw || '');
+  return `+224 ${local.slice(0, 3)} ${local.slice(3, 5)} ${local.slice(5, 7)} ${local.slice(7)}`;
+}
+
+/**
+ * Coordonnées réglées en back-office (`/meta/app-config/` → `support`), la
+ * même source que KOUMI PAI mobile : un numéro changé au back-office change
+ * partout. Les constantes ne servent que tant que la configuration n'est pas arrivée.
+ */
+function useSupportContacts() {
+  const [support, setSupport] = useState(null);
+  useEffect(() => {
+    let alive = true;
+    getAppConfig()
+      .then((json) => {
+        if (alive) setSupport(json?.data?.support || null);
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, []);
+  const phone = support?.phone || SUPPORT_PHONE_TEL;
+  const whatsapp = String(support?.whatsapp || support?.phone || SUPPORT_PHONE_TEL).replace(/\D/g, '');
+  return {
+    email: support?.email || SUPPORT_EMAIL,
+    phoneTel: phone,
+    phoneDisplay: support?.phone ? formatPhone(phone) : SUPPORT_PHONE_DISPLAY,
+    whatsappDisplay: support?.whatsapp || support?.phone ? formatPhone(whatsapp) : SUPPORT_PHONE_DISPLAY,
+    whatsappUrl: support?.whatsapp || support?.phone ? `https://wa.me/${whatsapp}` : SUPPORT_WHATSAPP_URL,
+  };
+}
+
 function ContactRow({ icon, label, value, href, external }) {
   return (
     <a
@@ -70,6 +115,7 @@ function ContactRow({ icon, label, value, href, external }) {
 }
 
 export function SupportPage() {
+  const contacts = useSupportContacts();
   return (
     <PublicLayout title="Assistance Koumi Pay">
       <section>
@@ -87,15 +133,15 @@ export function SupportPage() {
           Indiquez le numéro de téléphone de votre compte et décrivez votre problème.
         </p>
         <div className="grid sm:grid-cols-3 gap-3 mt-4">
-          <ContactRow icon="✉️" label="E-mail" value={SUPPORT_EMAIL} href={`mailto:${SUPPORT_EMAIL}`} />
-          <ContactRow icon="📞" label="Téléphone" value={SUPPORT_PHONE_DISPLAY} href={`tel:${SUPPORT_PHONE_TEL}`} />
-          <ContactRow
-            icon="💬"
-            label="WhatsApp"
-            value={SUPPORT_PHONE_DISPLAY}
-            href={SUPPORT_WHATSAPP_URL}
-            external
-          />
+          <ContactRow icon="✉️" label="E-mail" value={contacts.email} href={`mailto:${contacts.email}?subject=Support%20Koumi`} />
+          <ContactRow icon="📞" label="Téléphone" value={contacts.phoneDisplay} href={`tel:${contacts.phoneTel}`} />
+          <ContactRow icon="💬" label="WhatsApp" value={contacts.whatsappDisplay} href={contacts.whatsappUrl} external />
+        </div>
+        <h3 className="text-sm font-semibold text-navy mt-6">Suivez KOUMI</h3>
+        <div className="grid sm:grid-cols-2 gap-3 mt-3">
+          {SOCIALS.map((social) => (
+            <ContactRow key={social.label} {...social} external />
+          ))}
         </div>
       </section>
 

@@ -87,6 +87,7 @@ export function modulePaths(variant) {
       calendar: (id) => `/hotel/chambres/${id}/calendrier`,
       requests: '/hotel/reservations',
       request: (id) => `/hotel/reservations/${id}`,
+      arrival: '/hotel/arrivee',
     };
   }
   return {

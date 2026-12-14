@@ -16,6 +16,10 @@ export function SalesChart({ analytics, amountsVisible }) {
   const daySummary = analytics.day_summary || {};
   const growth = Number(analytics.growth_percent || 0);
   const collectionRate = Number(analytics.collection_rate_percent || 0);
+  // Taux sur TOUT le chiffre d'affaires (koumi-pay SalesChart) : encaissé ÷ CA total.
+  const totals = analytics.collection_totals || {};
+  const outstandingRate =
+    analytics.outstanding_rate_percent != null ? Number(analytics.outstanding_rate_percent) : Math.max(0, 100 - collectionRate);
 
   return (
     <AppCard className="p-4">
@@ -57,14 +61,23 @@ export function SalesChart({ analytics, amountsVisible }) {
 
       <div className="mt-4">
         <div className="flex justify-between text-xs text-muted mb-1">
-          <span>Taux de recouvrement</span>
-          <span>{collectionRate.toFixed(0)}%</span>
+          <span>Taux d'encaissement</span>
+          <span>{collectionRate.toFixed(1)}%</span>
         </div>
         <div className="h-2 rounded-full bg-neutral-bg overflow-hidden">
           <div
             className="h-full bg-emerald"
             style={{ width: `${Math.min(100, Math.max(0, collectionRate))}%` }}
           />
+        </div>
+        <div className="flex flex-wrap justify-between gap-2 text-xs mt-1.5">
+          <span className="text-muted">
+            Encaissé {amountsVisible ? formatGnf(Number(totals.paid || 0)) : '••••••'} sur{' '}
+            {amountsVisible ? formatGnf(Number(totals.revenue || 0)) : '••••••'}
+          </span>
+          <span className="text-warning-text-soft font-medium">
+            Reste {outstandingRate.toFixed(1)}%{amountsVisible ? ` · ${formatGnf(Number(totals.outstanding || 0))}` : ''}
+          </span>
         </div>
       </div>
     </AppCard>
