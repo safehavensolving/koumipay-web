@@ -11,12 +11,15 @@
  * `deliveryPricing.js`, copie conforme de celui des applications : l'écran
  * doit annoncer le montant que le serveur facturera.
  *
- * Écart avec le mobile : pas de caméra pour scanner la carte du livreur —
- * le code imprimé se saisit (une douchette le tape aussi, Entrée valide).
+ * Livreur : « Scanner la carte du livreur » ouvre la caméra (QR ou
+ * code-barres de la carte KOUMI, comme le mobile) ; le code imprimé peut
+ * aussi se saisir — une douchette le tape, Entrée valide. Les deux passent
+ * par la même vérification serveur.
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { ModulePage, PageHeader } from '../../../components/layout/ModulePage';
+import { CodeScannerModal } from '../../../components/scanner/CodeScannerModal';
 import { AppButton, AppCard, AppModal, AppToast, ConfirmModal, useToast } from '../../../components/ui';
 import { copyToClipboard } from '../../../utils/shareLinks';
 import { formatGnf } from '../../../utils/money';
@@ -28,6 +31,7 @@ import {
   finalizeDeliveryRequest,
   getDeliveryPricing,
   getDeliveryRequest,
+  quoteDeliveryRequest,
   lookupDelivererCard,
   unwrap,
   updateDeliveryRequestDraft,
@@ -48,6 +52,7 @@ const BACKEND_FIELD_BY_ROLE = { pickup: 'departure', dropoff: 'arrival' };
 const PREVIEW_BASE_FEE = 5000;
 const PREVIEW_PER_KM_RATE = 1000;
 const TRICYCLE_MULTIPLIER = 1.5;
+const QUOTE_DEBOUNCE_MS = 700;
 const ROUND_TRIP_DISCOUNT_PERCENT = 10;
 const MAX_PHOTOS = 3;
 
@@ -146,9 +151,13 @@ function DeliveryRequestForm({ shop }) {
   const [vehicleType, setVehicleType] = useState('moto');
   const [tripType, setTripType] = useState('one_way');
   const [pricing, setPricing] = useState(null);
+  const [quote, setQuote] = useState(null);
+  const [quoting, setQuoting] = useState(false);
+  const [quoteFailed, setQuoteFailed] = useState(false);
   const [deliverer, setDeliverer] = useState(null);
   const [cardLookupBusy, setCardLookupBusy] = useState(false);
   const [cardCodeInput, setCardCodeInput] = useState('');
+  const [cardScannerVisible, setCardScannerVisible] = useState(false);
   const [photos, setPhotos] = useState([]); // [{ file, url }]
   const [locating, setLocating] = useState(null);
   const [submitting, setSubmitting] = useState(false);
@@ -268,29 +277,41 @@ function DeliveryRequestForm({ shop }) {
   photosRef.current = photos;
   useEffect(() => () => photosRef.current.forEach((p) => URL.revokeObjectURL(p.url)), []);
 
-  // ── Livreur : même vérification serveur que le scan du mobile ───────────
-  const submitCardCode = useCallback(async () => {
-    const code = cardCodeInput.trim().toUpperCase();
-    if (!code || cardLookupBusy) return;
-    setCardLookupBusy(true);
-    try {
-      const data = unwrap(await lookupDelivererCard(code, draftId));
-      if (!data?.can_assign) {
-        setDeliverer(null);
-        setNotice({
-          title: 'Livreur indisponible',
-          message: data?.reason || 'Ce livreur ne peut pas être attribué à cette course.',
-        });
-        return;
+  // ── Livreur : carte scannée à la caméra ou code saisi, même vérification ─
+  const handleCardScanned = useCallback(
+    async (rawCode) => {
+      const code = String(rawCode || '').trim();
+      if (!code || cardLookupBusy) return;
+      setCardLookupBusy(true);
+      try {
+        const data = unwrap(await lookupDelivererCard(code, draftId));
+        setCardScannerVisible(false);
+        if (!data?.can_assign) {
+          setDeliverer(null);
+          setNotice({
+            title: 'Livreur indisponible',
+            message: data?.reason || 'Ce livreur ne peut pas être attribué à cette course.',
+          });
+          return;
+        }
+        setDeliverer({ ...data, scanned_code: code });
+        setCardCodeInput('');
+      } catch (e) {
+        setCardScannerVisible(false);
+        setNotice({ title: 'Carte inconnue', message: e?.message || "Cette carte n'est pas reconnue par KOUMI." });
+      } finally {
+        setCardLookupBusy(false);
       }
-      setDeliverer({ ...data, scanned_code: code });
-      setCardCodeInput('');
-    } catch (e) {
-      setNotice({ title: 'Carte inconnue', message: e?.message || "Cette carte n'est pas reconnue par KOUMI." });
-    } finally {
-      setCardLookupBusy(false);
-    }
-  }, [cardCodeInput, cardLookupBusy, draftId]);
+    },
+    [cardLookupBusy, draftId]
+  );
+
+  /** Code tapé à la main (ou par une douchette) : même vérification que le scan. */
+  const submitCardCode = useCallback(() => {
+    const code = cardCodeInput.trim().toUpperCase();
+    if (!code) return;
+    handleCardScanned(code);
+  }, [cardCodeInput, handleCardScanned]);
 
   const copyLocationLink = useCallback(
     async (role) => {
@@ -355,8 +376,65 @@ function DeliveryRequestForm({ shop }) {
     }
   }
 
+  // ── Devis serveur : la distance ROUTIERE et le prix ──────────────────────
+  //
+  // Brief du 14 décembre 2026. L'écran mesurait la distance lui-même, à vol
+  // d'oiseau : on lisait 10,8 km ici et 14,9 km sur la carte de suivi, pour
+  // la même course — et c'est la première qui était facturée. Le serveur
+  // mesure désormais, par un seul appel Google Directions, et applique le
+  // barème du back-office.
+  //
+  // Temporisé : un devis coûte un appel Directions, et les deux repères se
+  // déplacent à la main sur la carte.
+  useEffect(() => {
+    if (pickup.lat == null || dropoff.lat == null) {
+      setQuote(null);
+      setQuoteFailed(false);
+      return undefined;
+    }
+    let alive = true;
+    setQuoting(true);
+    const timer = setTimeout(() => {
+      quoteDeliveryRequest({
+        pickup_lat: pickup.lat,
+        pickup_lng: pickup.lng,
+        dropoff_lat: dropoff.lat,
+        dropoff_lng: dropoff.lng,
+        vehicle_type: vehicleType,
+        trip_type: tripType,
+      })
+        .then((res) => {
+          if (!alive) return;
+          setQuote(unwrap(res) ?? null);
+          setQuoteFailed(false);
+        })
+        .catch(() => {
+          // Le formulaire reste utilisable : l'estimation locale prend le
+          // relais, annoncée comme telle, et le serveur refait le calcul à
+          // la validation. Bloquer la demande serait pire que l'approximer.
+          if (alive) setQuoteFailed(true);
+        })
+        .finally(() => {
+          if (alive) setQuoting(false);
+        });
+    }, QUOTE_DEBOUNCE_MS);
+    return () => {
+      alive = false;
+      clearTimeout(timer);
+    };
+  }, [pickup.lat, pickup.lng, dropoff.lat, dropoff.lng, vehicleType, tripType]);
+
   const hasBothPoints = pickup.lat != null && dropoff.lat != null;
-  const distanceKm = hasBothPoints ? haversineKm(pickup.lat, pickup.lng, dropoff.lat, dropoff.lng) : null;
+  // Distance de SECOURS, à vol d'oiseau. Elle n'est là que le temps que le
+  // serveur réponde, et quand il ne répond pas. Elle est fausse d'environ
+  // 38 % à Conakry : elle ne doit jamais fixer un prix facturé.
+  const localDistanceKm = hasBothPoints ? haversineKm(pickup.lat, pickup.lng, dropoff.lat, dropoff.lng) : null;
+  const serverDistanceKm = quote?.distance_km != null ? Number(quote.distance_km) : null;
+  const distanceKm = serverDistanceKm ?? localDistanceKm;
+  // Vrai quand la distance vient d'un vrai itinéraire routier. Faux tant que
+  // le serveur mesure, et faux s'il a dû se rabattre sur une approximation.
+  const distanceIsMeasured = serverDistanceKm != null && !quote?.distance_estimated;
+  const durationMin = quote?.duration_min ? Number(quote.duration_min) : null;
   const roundTripDiscountPercent = pricing ? Number(pricing.round_trip_discount_percent) : ROUND_TRIP_DISCOUNT_PERCENT;
 
   // Option sans drapeau : toujours ouverte ; sinon le barème décide. Tant
@@ -373,9 +451,20 @@ function DeliveryRequestForm({ shop }) {
     fallbackPerKmRate: PREVIEW_PER_KM_RATE,
     fallbackTricycleMultiplier: TRICYCLE_MULTIPLIER,
   });
-  const roundTripGross = oneWayPrice != null ? oneWayPrice * 2 : null;
+  const localRoundTripGross = oneWayPrice != null ? oneWayPrice * 2 : null;
+  const localRoundTripDiscount =
+    localRoundTripGross != null ? Math.round((localRoundTripGross * roundTripDiscountPercent) / 100) : null;
+  const localPreviewPrice =
+    oneWayPrice == null ? null : tripType === 'round_trip' ? localRoundTripGross - localRoundTripDiscount : oneWayPrice;
+
+  // Dès que le serveur a répondu, c'est SON prix qui s'affiche : celui du
+  // barème, calculé sur la distance routière, et celui qui sera facturé.
+  // L'estimation locale ne sert plus que de patience et de filet.
+  const serverOneWay = quote?.one_way_price != null ? Number(quote.one_way_price) : null;
+  const previewOneWay = serverOneWay ?? oneWayPrice;
+  const roundTripGross = previewOneWay != null ? previewOneWay * 2 : null;
   const roundTripDiscount = roundTripGross != null ? Math.round((roundTripGross * roundTripDiscountPercent) / 100) : null;
-  const previewPrice = oneWayPrice == null ? null : tripType === 'round_trip' ? roundTripGross - roundTripDiscount : oneWayPrice;
+  const previewPrice = quote?.price_amount != null ? Number(quote.price_amount) : localPreviewPrice;
 
   const pickupBias = useMemo(() => ({ lat: pickup.lat ?? CONAKRY.lat, lng: pickup.lng ?? CONAKRY.lng }), [pickup.lat, pickup.lng]);
   const dropoffBias = useMemo(
@@ -449,6 +538,9 @@ function DeliveryRequestForm({ shop }) {
     pickupPhone.trim().length > 0 &&
     dropoffPhone.trim().length > 0 &&
     (!descriptionRequired || packageDescription.trim().length > 0) &&
+    // Brief du 14 déc. 2026 §4 : rien ne se confirme pendant que le trajet
+    // se calcule, sinon la demande part sur l'estimation à vol d'oiseau.
+    !quoting &&
     !submitting;
 
   async function onSubmit() {
@@ -755,46 +847,70 @@ function DeliveryRequestForm({ shop }) {
                     {deliverer.phone ? ` · ${deliverer.phone}` : ''}
                   </p>
                 </div>
+                <button
+                  type="button"
+                  onClick={() => setCardScannerVisible(true)}
+                  className="rounded-lg border border-emerald bg-white px-2.5 py-1 text-xs font-semibold text-emerald cursor-pointer hover:bg-success-bg"
+                >
+                  Changer
+                </button>
                 <button type="button" onClick={() => setDeliverer(null)} className="text-muted text-sm cursor-pointer" aria-label="Retirer le livreur">
                   ✕
                 </button>
               </div>
             ) : (
-              <div className="flex gap-2">
-                <div className="flex flex-1 min-w-0 items-center gap-2 rounded-xl border border-border bg-white px-3 focus-within:border-emerald">
-                  <span className="text-muted">🪪</span>
-                  <input
-                    value={cardCodeInput}
-                    onChange={(e) => setCardCodeInput(e.target.value.toUpperCase())}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter') {
-                        e.preventDefault();
-                        submitCardCode();
-                      }
-                    }}
-                    disabled={cardLookupBusy}
-                    autoCapitalize="characters"
-                    autoCorrect="off"
-                    placeholder="Code de la carte (ex. LIV0042)"
-                    className="flex-1 min-w-0 py-3 outline-none bg-transparent text-[15px] text-navy placeholder:text-muted"
-                  />
+              <div className="flex flex-col gap-2">
+                <button
+                  type="button"
+                  onClick={() => setCardScannerVisible(true)}
+                  disabled={cardLookupBusy}
+                  className="flex items-center justify-center gap-2.5 rounded-xl border-[1.5px] border-dashed border-emerald bg-success-bg/40 py-3 text-sm font-semibold text-emerald cursor-pointer hover:bg-success-bg disabled:opacity-60 disabled:cursor-not-allowed"
+                >
+                  <span aria-hidden>{cardLookupBusy ? '⏳' : '▣'}</span>
+                  Scanner la carte du livreur
+                </button>
+                <div className="flex gap-2">
+                  <div className="flex flex-1 min-w-0 items-center gap-2 rounded-xl border border-border bg-white px-3 focus-within:border-emerald">
+                    <span className="text-muted">🪪</span>
+                    <input
+                      value={cardCodeInput}
+                      onChange={(e) => setCardCodeInput(e.target.value.toUpperCase())}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') {
+                          e.preventDefault();
+                          submitCardCode();
+                        }
+                      }}
+                      disabled={cardLookupBusy}
+                      autoCapitalize="characters"
+                      autoCorrect="off"
+                      placeholder="ou saisir le code (ex. LIV0042)"
+                      className="flex-1 min-w-0 py-3 outline-none bg-transparent text-[15px] text-navy placeholder:text-muted"
+                    />
+                  </div>
+                  <AppButton label="Valider" variant="secondary" loading={cardLookupBusy} disabled={!cardCodeInput.trim()} onPress={submitCardCode} />
                 </div>
-                <AppButton label="Valider" variant="secondary" loading={cardLookupBusy} disabled={!cardCodeInput.trim()} onPress={submitCardCode} />
               </div>
             )}
             <p className="text-xs text-muted mt-1.5">
               {deliverer
                 ? 'Le livreur est attribué dès la validation et reçoit la mission par SMS.'
-                : 'Sans code, KOUMI attribue automatiquement un livreur à votre demande.'}
+                : 'Sans scan, KOUMI attribue automatiquement un livreur à votre demande.'}
             </p>
           </div>
 
           {hasBothPoints ? (
             <AppCard className="flex flex-col gap-2">
               <div className="flex justify-between text-sm">
-                <span className="text-muted">Distance estimée</span>
+                <span className="text-muted">{distanceIsMeasured ? 'Distance par la route' : 'Distance estimée'}</span>
                 <span className="font-medium text-navy">{distanceKm.toFixed(1)} km</span>
               </div>
+              {durationMin ? (
+                <div className="flex justify-between text-sm">
+                  <span className="text-muted">Durée estimée</span>
+                  <span className="font-medium text-navy">{durationMin} min</span>
+                </div>
+              ) : null}
               <div className="flex justify-between text-sm">
                 <span className="text-muted">Véhicule</span>
                 <span className="font-medium text-navy">{selectedVehicle?.label}</span>
@@ -819,10 +935,17 @@ function DeliveryRequestForm({ shop }) {
                 <span className="text-sm font-semibold text-navy">{tripType === 'round_trip' ? 'Total aller-retour' : 'Prix estimé'}</span>
                 <span className="text-lg font-bold text-emerald">{formatGnf(previewPrice)}</span>
               </div>
+              {/* Le brief du 14 déc. 2026 interdit d'annoncer un prix puis
+                  d'en facturer un autre : quand le serveur a mesuré la route,
+                  ce montant EST le montant facturé, et on le dit. */}
               <p className="text-xs text-muted">
-                {pricing
-                  ? 'Barème KOUMI en vigueur — le prix définitif est confirmé par le serveur.'
-                  : 'Le prix définitif est calculé par le serveur à la confirmation.'}
+                {quoting
+                  ? 'Calcul du trajet en cours…'
+                  : distanceIsMeasured
+                    ? 'Trajet mesuré par la route, barème KOUMI en vigueur — c’est le prix qui sera facturé.'
+                    : quoteFailed || quote?.distance_estimated
+                      ? 'Trajet non mesurable pour le moment : ce prix est une estimation, recalculée à la validation.'
+                      : 'Le prix définitif est calculé par le serveur à la confirmation.'}
               </p>
             </AppCard>
           ) : (
@@ -869,6 +992,16 @@ function DeliveryRequestForm({ shop }) {
           </>
         ) : null}
       </AppModal>
+
+      <CodeScannerModal
+        visible={cardScannerVisible}
+        title="Carte du livreur"
+        subtitle="QR ou code-barres imprimé sur la carte KOUMI"
+        hint="Placez la carte du livreur dans le cadre"
+        paused={cardLookupBusy}
+        onScanned={handleCardScanned}
+        onClose={() => setCardScannerVisible(false)}
+      />
 
       <ConfirmModal
         visible={discardOpen}

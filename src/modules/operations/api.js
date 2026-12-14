@@ -99,6 +99,16 @@ export function getDeliveryPricing() {
   return apiRequestWithAuth('/deliveries/pricing/');
 }
 
+/**
+ * Distance ROUTIERE et prix de la course, mesurés par le serveur (une seule
+ * requête Google Directions, mise en cache sur le couple départ/arrivée).
+ * À vol d'oiseau, le trajet du client sortait 10,8 km là où la route en fait
+ * 14,9 — 38 % de course payés par KOUMI. Brief du 14 décembre 2026.
+ */
+export function quoteDeliveryRequest(body) {
+  return apiRequestWithAuth('/deliveries/quote/', { method: 'POST', body });
+}
+
 /** Vérifie le code de la carte livreur (« LIV0042 ») avant attribution. */
 export function lookupDelivererCard(code, requestId) {
   return apiRequestWithAuth(

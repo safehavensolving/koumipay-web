@@ -12,11 +12,15 @@
  *   (page ChapChap dans un nouvel onglet, statut lu au serveur).
  * - Appeler, WhatsApp, Partager (lien sans clé), Ouvrir ma page de suivi
  *   (lien avec la clé du demandeur).
+ * - Course en attente sans livreur : « Scanner la carte du livreur » (caméra,
+ *   QR ou code-barres, comme le mobile) ou code de la carte saisi / tapé
+ *   par une douchette — même attribution serveur.
  */
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useParams } from 'react-router-dom';
 import { getApiBaseUrl, getWsBaseUrl } from '../../../api/client';
 import { CenterMessage, ModulePage, PageHeader, Spinner } from '../../../components/layout/ModulePage';
+import { CodeScannerModal } from '../../../components/scanner/CodeScannerModal';
 import { AppButton, AppCard, AppModal, AppToast, ConfirmModal, useToast } from '../../../components/ui';
 import { copyToClipboard } from '../../../utils/shareLinks';
 import { formatGnf } from '../../../utils/money';
@@ -127,12 +131,15 @@ function Detail({ requestId }) {
   const [liveConnected, setLiveConnected] = useState(false);
   const [routeInfo, setRouteInfo] = useState(null);
   const [routePoints, setRoutePoints] = useState(null);
+  const [routeFailed, setRouteFailed] = useState(false);
+  const routeTotalsRef = useRef({ distanceM: null, durationS: null });
   const [payModalVisible, setPayModalVisible] = useState(false);
   const [payMethod, setPayMethod] = useState(null);
   const [paying, setPaying] = useState(false);
   const [hostedWait, setHostedWait] = useState(null); // { reference, checking }
   const [cardCode, setCardCode] = useState('');
   const [assigningByCard, setAssigningByCard] = useState(false);
+  const [cardScannerVisible, setCardScannerVisible] = useState(false);
   const [pickupConfirmOpen, setPickupConfirmOpen] = useState(false);
   const [confirmingPickup, setConfirmingPickup] = useState(false);
   const [notice, setNotice] = useState(null);
@@ -190,6 +197,18 @@ function Detail({ requestId }) {
   const trackingToken = request?.tracking_token;
   const requestStatus = request?.status;
   const trackingPhase = request?.tracking_phase;
+  // Trajet départ → arrivée FIGÉ à la commande (brief du 14 déc. 2026).
+  // Il ne bouge plus : c'est la distance sur laquelle le prix a été calculé,
+  // et elle doit être la même ici, sur la demande et au paiement.
+  const courseSummary = (() => {
+    const metres = request?.route_distance_m;
+    if (!metres) return null;
+    const km = `${(Number(metres) / 1000).toFixed(1)} km`;
+    const seconds = Number(request?.route_duration_s) || 0;
+    if (!seconds) return km;
+    return `${km} · ~${Math.max(1, Math.round(seconds / 60))} min`;
+  })();
+
   const mapRouteMode =
     trackingPhase === 'to_return'
       ? 'to_return'
@@ -319,9 +338,13 @@ function Detail({ requestId }) {
       lastRouteFetchRef.current = { lat: delivererLat, lng: delivererLng, at: Date.now() };
       try {
         const payload = unwrap(await getDeliveryRequestRoute(requestId, reason));
-        if (!payload?.available || !payload?.polyline) return;
-        const pts = decodePolyline(payload.polyline);
-        if (pts.length < 2) return;
+        const pts = payload?.available && payload?.polyline ? decodePolyline(payload.polyline) : [];
+        if (pts.length < 2) {
+          setRouteFailed(true);
+          return;
+        }
+        setRouteFailed(false);
+        routeTotalsRef.current = { distanceM: payload.distance_m ?? null, durationS: payload.duration_s ?? null };
         setRoutePoints(pts);
         setRouteInfo({
           ...formatRouteStats(payload.distance_m ?? null, payload.duration_s ?? null),
@@ -329,7 +352,8 @@ function Detail({ requestId }) {
           originAddress: payload.origin_address || null,
         });
       } catch {
-        // fournisseur indisponible : la carte garde les marqueurs
+        // fournisseur indisponible : trajet approximatif (trait pointillé)
+        setRouteFailed(true);
       } finally {
         routeInFlightRef.current = false;
       }
@@ -367,13 +391,29 @@ function Detail({ requestId }) {
     return () => clearInterval(timer);
   }, [fetchRoute, isTerminalStatus, showMap]);
 
+  // La moto avance sur le tracé : durée et distance restantes au prorata,
+  // comme le mobile (sans nouvel appel d'itinéraire).
+  const handleRouteProgress = useCallback((remainingFraction) => {
+    const { distanceM, durationS } = routeTotalsRef.current;
+    if (distanceM == null && durationS == null) return;
+    const stats = formatRouteStats(
+      distanceM != null ? distanceM * remainingFraction : null,
+      durationS != null ? durationS * remainingFraction : null,
+    );
+    setRouteInfo((prev) => (prev ? { ...prev, ...stats } : prev));
+  }, []);
+  const handleOffRoute = useCallback(() => fetchRoute('off_route_reroute'), [fetchRoute]);
+
   // ── Livreur par code de carte ─────────────────────────────────────────
-  async function assignByCard() {
-    const code = cardCode.trim().toUpperCase();
+  // Carte scannée à la caméra ou code saisi : même attribution ; le scanner
+  // se referme sur la réponse du serveur, comme le mobile.
+  async function handleCardScanned(rawCode) {
+    const code = String(rawCode || '').trim();
     if (!request || !code || assigningByCard) return;
     setAssigningByCard(true);
     try {
       const data = unwrap(await assignDeliveryRequestByCard(request.id, code));
+      setCardScannerVisible(false);
       setRequest(data);
       setCardCode('');
       setNotice({
@@ -381,10 +421,15 @@ function Detail({ requestId }) {
         message: `${data.deliverer_name} (#${data.deliverer_card_code || ''}) prend en charge cette course et vient de recevoir la mission par SMS.`,
       });
     } catch (e) {
+      setCardScannerVisible(false);
       setNotice({ title: 'Attribution impossible', message: e?.message || 'Erreur réseau.' });
     } finally {
       setAssigningByCard(false);
     }
+  }
+
+  function assignByCard() {
+    handleCardScanned(cardCode.trim().toUpperCase());
   }
 
   // ── Paiement de la course ─────────────────────────────────────────────
@@ -618,7 +663,9 @@ function Detail({ requestId }) {
               deliverer={toPoint(delivererLat, delivererLng)}
               delivererOnline={delivererIsOnline}
               route={isTerminalStatus ? null : routePoints}
-              routeColor={mapRouteMode === 'to_dropoff' ? '#16A34A' : '#1D4ED8'}
+              routeFailed={!isTerminalStatus && routeFailed}
+              onOffRoute={isTerminalStatus ? undefined : handleOffRoute}
+              onRouteProgress={handleRouteProgress}
             />
           ) : null}
 
@@ -631,6 +678,14 @@ function Detail({ requestId }) {
                 {routeInfo.durationText ? <span>🕒 {routeInfo.durationText}</span> : null}
                 {routeInfo.distanceText ? <span>📏 {routeInfo.distanceText}</span> : null}
               </div>
+              {/* La course facturée, à côté du trajet en cours — brief du
+                  14 déc. 2026, §4. Les deux chiffres ne mesurent pas la même
+                  chose : au-dessus, ce qu'il reste au livreur à parcourir
+                  (son approche comprise) ; ici, le trajet départ → arrivée
+                  figé à la commande, le seul qui soit facturé. */}
+              {courseSummary ? (
+                <p className="text-xs text-muted mt-2">🧾 Course facturée : {courseSummary}</p>
+              ) : null}
               {routeInfo.originAddress ? (
                 <>
                   <p className="text-sm text-navy mt-2 truncate">📍 Livreur : {routeInfo.originAddress}</p>
@@ -700,10 +755,19 @@ function Detail({ requestId }) {
             <AppCard>
               <p className="text-[15px] font-semibold text-navy">Livreur en attente d&apos;attribution</p>
               <p className="text-sm text-muted mt-1">
-                Un livreur KOUMI est devant vous ? Saisissez le code de sa carte pour lui attribuer la course immédiatement, sans passer par
+                Un livreur KOUMI est devant vous ? Scannez sa carte pour lui attribuer la course immédiatement, sans passer par
                 l&apos;administration.
               </p>
-              <div className="flex gap-2 mt-3">
+              <button
+                type="button"
+                onClick={() => setCardScannerVisible(true)}
+                disabled={assigningByCard}
+                className="mt-3 w-full flex items-center justify-center gap-2.5 rounded-xl border-[1.5px] border-dashed border-emerald bg-success-bg/40 py-3 text-sm font-semibold text-emerald cursor-pointer hover:bg-success-bg disabled:opacity-60 disabled:cursor-not-allowed"
+              >
+                <span aria-hidden>{assigningByCard ? '⏳' : '▣'}</span>
+                Scanner la carte du livreur
+              </button>
+              <div className="flex gap-2 mt-2">
                 <input
                   value={cardCode}
                   onChange={(e) => setCardCode(e.target.value.toUpperCase())}
@@ -714,7 +778,7 @@ function Detail({ requestId }) {
                     }
                   }}
                   disabled={assigningByCard}
-                  placeholder="Code de la carte (ex. LIV0042)"
+                  placeholder="ou saisir le code (ex. LIV0042)"
                   className="flex-1 min-w-0 rounded-xl border border-border bg-white px-3 py-2.5 text-sm outline-none focus:border-emerald"
                 />
                 <AppButton label="Attribuer" size="sm" variant="secondary" loading={assigningByCard} disabled={!cardCode.trim()} onPress={assignByCard} />
@@ -881,6 +945,16 @@ function Detail({ requestId }) {
         busy={confirmingPickup}
         onConfirm={confirmPickup}
         onClose={() => setPickupConfirmOpen(false)}
+      />
+
+      <CodeScannerModal
+        visible={cardScannerVisible}
+        title="Carte du livreur"
+        subtitle="QR ou code-barres imprimé sur la carte KOUMI"
+        hint="Placez la carte du livreur dans le cadre"
+        paused={assigningByCard}
+        onScanned={handleCardScanned}
+        onClose={() => setCardScannerVisible(false)}
       />
 
       <AppModal visible={Boolean(notice)} onClose={() => setNotice(null)} title={notice?.title}>
