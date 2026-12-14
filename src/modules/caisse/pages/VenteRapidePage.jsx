@@ -725,17 +725,16 @@ function VenteRapide({ shop }) {
               {otherLines.map((line) =>
                 line.entryType === 'service' ? (
                   <div key={line.id}>
-                  <VoiceHint line={line} />
-                  <ServiceLineCard
-                    key={line.id}
-                    line={line}
-                    canRemove
-                    hotelMode={hotelMode}
-                    onUpdate={(field, val) => updateLine(line.id, field, val)}
-                    onRemove={() => removeLine(line.id)}
-                    onPickProduct={() => (hotelMode ? setServicePickerLineId(line.id) : openStockPicker('service'))}
-                    onPickStay={() => setStayPickerLineId(line.id)}
-                  />
+                    <VoiceHint line={line} />
+                    <ServiceLineCard
+                      line={line}
+                      canRemove
+                      hotelMode={hotelMode}
+                      onUpdate={(field, val) => updateLine(line.id, field, val)}
+                      onRemove={() => removeLine(line.id)}
+                      onPickProduct={() => (hotelMode ? setServicePickerLineId(line.id) : openStockPicker('service'))}
+                      onPickStay={() => setStayPickerLineId(line.id)}
+                    />
                   </div>
                 ) : (
                   <OffstockLineCard
