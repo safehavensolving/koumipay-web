@@ -2,6 +2,14 @@
  * Livraison — portage de DeliveryRequestListScreen (mobile) : les demandes de
  * livreur du vendeur, brouillons compris (« Reprenez pour continuer »).
  *
+ * **Refait par étapes** (spec « Livraisons : suivi par étapes, chronos et
+ * alertes » v1.2 du 19 déc. 2026, §8) : une barre d'étapes toujours visible
+ * remplace la grille de trois cartes, où les adresses étaient coupées. À
+ * l'ouverture, l'écran montre ce qui est **en cours** (En attente, Assignée,
+ * Colis récupéré, En cours), les plus récentes en haut ; le reste se demande en
+ * touchant son étape. Les compteurs viennent du serveur (`meta.stages`),
+ * calculés sur la file entière — jamais sur la page chargée.
+ *
  * Second onglet (`?onglet=commandes`) : DeliveriesScreen, le suivi des
  * livraisons liées aux commandes boutique (lecture seule — les étapes sont
  * confirmées par l'équipe KOUMI).
@@ -11,9 +19,14 @@ import { useNavigate, useSearchParams } from 'react-router-dom';
 import { CenterMessage, ModulePage, PageHeader, Spinner } from '../../../components/layout/ModulePage';
 import { AppButton, AppToast, ConfirmModal, useToast } from '../../../components/ui';
 import { extractPagedResults } from '../../../api/client';
-import { formatGnf } from '../../../utils/money';
+import { STAGE_LIVE, stageBarItems, stageMeta } from '../../../utils/deliveryStages';
 import { discardDeliveryRequestDraft, listDeliveries, listDeliveryRequests } from '../api';
-import { DeliveryStatusPill, LoadMoreButton } from '../components/shared';
+import {
+  DeliveredDeliveryRow,
+  DeliveryStageBar,
+  DeliveryStageCard,
+} from '../components/deliveryStages';
+import { LoadMoreButton } from '../components/shared';
 
 const PAGE_SIZE = 50;
 
@@ -26,9 +39,17 @@ const ORDER_DELIVERY_LABELS = {
   cancelled: 'Annulée',
 };
 
-/** Liste paginée par le serveur : suit `next` page par page (≤ 100 par page). */
+/**
+ * Liste paginée par le serveur : suit `next` page par page (≤ 100 par page).
+ *
+ * `meta` est celui de la **première** page : il décrit la liste entière (les
+ * compteurs d'étapes), pas la page servie. Le reprendre au chargement des
+ * pages suivantes ne changerait rien, mais le relire là où il ne décrit plus
+ * la même chose est précisément l'erreur à ne pas faire.
+ */
 function usePagedList(fetcher, deps) {
   const [rows, setRows] = useState([]);
+  const [meta, setMeta] = useState(null);
   const [page, setPage] = useState(1);
   const [hasMore, setHasMore] = useState(false);
   const [loading, setLoading] = useState(true);
@@ -39,8 +60,10 @@ function usePagedList(fetcher, deps) {
     setLoading(true);
     setError(null);
     try {
-      const { results, next } = extractPagedResults(await fetcher(1));
+      const json = await fetcher(1);
+      const { results, next } = extractPagedResults(json);
       setRows(results);
+      setMeta(json?.meta || null);
       setPage(1);
       setHasMore(Boolean(next));
     } catch (e) {
@@ -72,63 +95,22 @@ function usePagedList(fetcher, deps) {
     load();
   }, [load]);
 
-  return { rows, loading, loadingMore, error, hasMore, load, loadMore };
+  return { rows, meta, loading, loadingMore, error, hasMore, load, loadMore };
 }
 
-function RequestCard({ item, onOpen, onDiscard }) {
-  const isDraft = item.status === 'draft';
-  return (
-    <div className="bg-white border border-border rounded-2xl p-4 flex flex-col gap-3 hover:shadow-md transition">
-      <button type="button" onClick={onOpen} className="text-left cursor-pointer flex flex-col gap-3 flex-1">
-        <div className="flex items-center justify-between gap-2">
-          <span className="text-lg">{isDraft ? '📝' : '🛵'}</span>
-          <DeliveryStatusPill status={item.status} />
-        </div>
-        <div className="flex flex-col gap-1 min-w-0">
-          <p className="flex items-center gap-2 text-[13px] text-navy min-w-0">
-            <span className="size-2 rounded-full bg-emerald shrink-0" />
-            <span className="truncate">{item.pickup_address || 'Départ non renseigné'}</span>
-          </p>
-          <span className="ml-[3px] w-px h-3 bg-border" />
-          <p className="flex items-center gap-2 text-[13px] text-navy min-w-0">
-            <span className="size-2 rounded-full bg-navy shrink-0" />
-            <span className="truncate">{item.dropoff_address || 'Arrivée non renseignée'}</span>
-          </p>
-        </div>
-      </button>
-      <div className="border-t border-border pt-3 flex items-center justify-between gap-2">
-        {isDraft ? (
-          <>
-            <span className="text-xs text-muted">Reprenez pour continuer</span>
-            <button
-              type="button"
-              onClick={onDiscard}
-              className="text-danger text-sm cursor-pointer hover:opacity-80"
-              aria-label="Abandonner ce brouillon"
-              title="Abandonner ce brouillon"
-            >
-              🗑️
-            </button>
-          </>
-        ) : (
-          <div className="min-w-0">
-            <p className="text-[15px] font-bold text-navy">{formatGnf(Number(item.price_amount || 0))}</p>
-            <p className="text-xs text-muted truncate">
-              📏 {item.distance_km} km{item.deliverer_name ? ` · ${item.deliverer_name}` : ''}
-            </p>
-          </div>
-        )}
-      </div>
-    </div>
-  );
-}
+/** Les étapes servies en liste compacte : rien n'y bouge plus (§8.3). */
+const CLOSED_STAGES = ['delivered', 'cancelled'];
 
 function RequestsTab() {
   const navigate = useNavigate();
   const { toast, showToast } = useToast();
+  const [stage, setStage] = useState(STAGE_LIVE);
   const [toDiscard, setToDiscard] = useState(null);
   const [discarding, setDiscarding] = useState(false);
-  const list = usePagedList((page) => listDeliveryRequests({ page_size: PAGE_SIZE, page }), []);
+  const list = usePagedList(
+    (page) => listDeliveryRequests({ stage, page_size: PAGE_SIZE, page }),
+    [stage]
+  );
 
   async function confirmDiscard() {
     if (!toDiscard) return;
@@ -144,13 +126,50 @@ function RequestsTab() {
     }
   }
 
-  if (list.loading) return <Spinner />;
+  const closedStage = CLOSED_STAGES.includes(stage);
+  const openDetail = (item) => navigate(`/livraisons/${item.id}`);
+  const resumeDraft = (item) => navigate(`/livraisons/nouvelle?brouillon=${item.id}`);
+
   return (
     <>
-      {list.error || !list.rows.length ? (
+      {/* La barre reste au-dessus de la liste, jamais dans son défilement :
+          la spécification la veut « toujours visible ». Elle est rendue même
+          pendant le chargement — les compteurs de l'appel précédent valent
+          mieux qu'une barre qui disparaît à chaque changement d'étape. */}
+      <DeliveryStageBar
+        items={stageBarItems(list.meta?.stages)}
+        selected={stage}
+        onSelect={setStage}
+      />
+
+      <div className="mb-3 flex items-center justify-between gap-3">
+        <p className="text-[13px] font-semibold text-navy">
+          {stage === STAGE_LIVE
+            ? 'Vos demandes en cours, les plus récentes en haut'
+            : stageMeta(stage).label}
+        </p>
+        {stage !== STAGE_LIVE ? (
+          <button
+            type="button"
+            onClick={() => setStage(STAGE_LIVE)}
+            className="shrink-0 cursor-pointer text-xs font-medium text-emerald hover:opacity-80"
+          >
+            Voir les demandes en cours
+          </button>
+        ) : null}
+      </div>
+
+      {list.loading ? (
+        <Spinner />
+      ) : list.error || !list.rows.length ? (
         <CenterMessage
-          title={list.error ? 'Erreur de chargement' : 'Aucune demande de livraison'}
-          message={list.error || 'Appuyez sur « Demander un livreur » pour créer votre première demande.'}
+          title={list.error ? 'Erreur de chargement' : 'Aucune demande à cette étape'}
+          message={
+            list.error ||
+            (stage === STAGE_LIVE
+              ? 'Appuyez sur « Demander un livreur » pour créer votre première demande.'
+              : 'Touchez une autre étape dans la barre ci-dessus.')
+          }
           action={
             list.error ? (
               <button type="button" onClick={list.load} className="text-sm font-semibold text-emerald cursor-pointer">
@@ -160,19 +179,23 @@ function RequestsTab() {
           }
         />
       ) : (
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
-          {list.rows.map((item) => (
-            <RequestCard
-              key={item.id}
-              item={item}
-              onOpen={() =>
-                item.status === 'draft'
-                  ? navigate(`/livraisons/nouvelle?brouillon=${item.id}`)
-                  : navigate(`/livraisons/${item.id}`)
-              }
-              onDiscard={() => setToDiscard(item)}
-            />
-          ))}
+        /* Une seule colonne, toute la largeur : c'est ce qui permet de lire
+           les adresses en entier (§8.2). */
+        <div className="flex flex-col gap-2.5">
+          {list.rows.map((item) =>
+            closedStage ? (
+              <DeliveredDeliveryRow key={item.id} item={item} onOpen={openDetail} />
+            ) : (
+              <DeliveryStageCard
+                key={item.id}
+                item={item}
+                onOpen={openDetail}
+                onResumeDraft={resumeDraft}
+                onDiscardDraft={setToDiscard}
+                onTrack={openDetail}
+              />
+            )
+          )}
         </div>
       )}
       <LoadMoreButton hasMore={list.hasMore} loading={list.loadingMore} onPress={list.loadMore} />
