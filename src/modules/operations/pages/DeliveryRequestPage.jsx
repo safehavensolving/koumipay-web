@@ -25,6 +25,11 @@ import { copyToClipboard } from '../../../utils/shareLinks';
 import { formatGnf } from '../../../utils/money';
 import { isValidGuineaE164 } from '../../../utils/phone';
 import {
+  readSharedPositions,
+  refreshMessage,
+  sharedPositionsToApply,
+} from '../../../utils/sharedPositions';
+import {
   createDeliveryRequestDraft,
   createDeliveryRequestLocationLink,
   discardDeliveryRequestDraft,
@@ -79,16 +84,6 @@ function autoPrefix224(raw) {
   if (!digits) return raw;
   if (digits.startsWith('224')) return `+${digits}`;
   return `+224${digits}`;
-}
-
-function sharedOf(data, prefix) {
-  return data[`${prefix}_shared_at`]
-    ? {
-        lat: Number(data[`${prefix}_shared_latitude`]),
-        lng: Number(data[`${prefix}_shared_longitude`]),
-        at: data[`${prefix}_shared_at`],
-      }
-    : null;
 }
 
 function OptionCard({ active, disabled, onClick, icon, label, sublabel, badge, soon }) {
@@ -171,6 +166,17 @@ function DeliveryRequestForm({ shop }) {
   const [discardOpen, setDiscardOpen] = useState(false);
   const [discarding, setDiscarding] = useState(false);
   const [sharedPositions, setSharedPositions] = useState({ departure: null, arrival: null });
+  // Ce que le formulaire porte à l'instant, lu par « Actualiser » sans le
+  // réabonner à chaque frappe : il décide de reprendre une position partagée
+  // en regardant si elle y est déjà (voir utils/sharedPositions.js).
+  const pickupRef = useRef(pickup);
+  const dropoffRef = useRef(dropoff);
+  useEffect(() => {
+    pickupRef.current = pickup;
+  }, [pickup]);
+  useEffect(() => {
+    dropoffRef.current = dropoff;
+  }, [dropoff]);
   const [linkModal, setLinkModal] = useState(null); // { role, url }
   const [notice, setNotice] = useState(null); // { title, message }
   const [success, setSuccess] = useState(null); // demande finalisée
@@ -194,7 +200,7 @@ function DeliveryRequestForm({ shop }) {
     setDropoffPhone(data.dropoff_phone || '');
     setVehicleType(data.vehicle_type || 'moto');
     setTripType(data.trip_type || 'one_way');
-    setSharedPositions({ departure: sharedOf(data, 'departure'), arrival: sharedOf(data, 'arrival') });
+    setSharedPositions(readSharedPositions(data));
     setFocusKey(`draft-${Date.now()}`);
   }, []);
 
@@ -335,32 +341,50 @@ function DeliveryRequestForm({ shop }) {
     setRefreshingDraft(true);
     try {
       const data = unwrap(await getDeliveryRequest(draftId));
-      const prev = sharedPositions;
-      const nextDeparture = sharedOf(data, 'departure');
-      const nextArrival = sharedOf(data, 'arrival');
-      setSharedPositions({ departure: nextDeparture, arrival: nextArrival });
-      const departureIsNew = nextDeparture && nextDeparture.at !== prev.departure?.at;
-      const arrivalIsNew = nextArrival && nextArrival.at !== prev.arrival?.at;
-      if (departureIsNew) {
-        setPickup((p) => ({ ...p, lat: nextDeparture.lat, lng: nextDeparture.lng }));
-        reverseGeocode(nextDeparture.lat, nextDeparture.lng).then((address) => {
-          if (address) setPickup((p) => ({ ...p, address }));
-        });
+      const shared = readSharedPositions(data);
+      setSharedPositions(shared);
+
+      // On repose la position partagée à **chaque** appui, sans se demander si
+      // elle est nouvelle ni si le formulaire la porte déjà — règle posée par
+      // le client le 23 déc. 2026 : « autant de fois tu cliques sur actualiser,
+      // la position elle revient ».
+      //
+      // L'ancien code comparait l'horodatage à celui qu'il avait déjà en
+      // mémoire. Or la position est le plus souvent partagée pendant que le
+      // demandeur est ailleurs : à son retour, la page la connaît déjà sans
+      // avoir jamais rempli l'adresse, et « Actualiser » répondait « aucune
+      // nouvelle position » juste sous la pastille « Position partagée par le
+      // client ». Voir utils/sharedPositions.js.
+      const applied = sharedPositionsToApply(shared, {
+        departure: pickupRef.current,
+        arrival: dropoffRef.current,
+      });
+      if (applied.departure.apply) {
+        const { lat, lng } = shared.departure;
+        setPickup((p) => ({ ...p, lat, lng }));
+        if (applied.departure.geocode) {
+          reverseGeocode(lat, lng).then((address) => {
+            if (address) setPickup((p) => ({ ...p, address }));
+          });
+        }
       }
-      if (arrivalIsNew) {
-        setDropoff((p) => ({ ...p, lat: nextArrival.lat, lng: nextArrival.lng }));
-        reverseGeocode(nextArrival.lat, nextArrival.lng).then((address) => {
-          if (address) setDropoff((p) => ({ ...p, address }));
-        });
+      if (applied.arrival.apply) {
+        const { lat, lng } = shared.arrival;
+        setDropoff((p) => ({ ...p, lat, lng }));
+        if (applied.arrival.geocode) {
+          reverseGeocode(lat, lng).then((address) => {
+            if (address) setDropoff((p) => ({ ...p, address }));
+          });
+        }
       }
-      if (departureIsNew || arrivalIsNew) setFocusKey(`shared-${Date.now()}`);
-      else showToast({ message: "Aucune nouvelle position partagée par le client pour l'instant.", type: 'info' });
+      if (applied.departure.apply || applied.arrival.apply) setFocusKey(`shared-${Date.now()}`);
+      else showToast({ message: refreshMessage(applied), type: 'info' });
     } catch (e) {
       showToast({ message: e?.message || "Impossible d'actualiser cette demande.", type: 'error' });
     } finally {
       setRefreshingDraft(false);
     }
-  }, [draftId, sharedPositions, showToast]);
+  }, [draftId, showToast]);
 
   async function confirmDiscardDraft() {
     if (!draftId) return;
